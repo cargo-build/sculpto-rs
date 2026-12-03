@@ -5,14 +5,17 @@ the `export_cloth_glb.py` output, renders one offscreen frame and writes
 `/tmp/sculpto-classify/cloth/bevy_cloth.png`.
 
 `--interactive` opens the same scene in a review window. Drag **LMB** to
-orbit or **RMB** to pan. Scroll to zoom, or press **R** to reset. Hold **W/S**
-to travel forward/back along the view. The **LMB** orbit radius shrinks on
-approach. Hold W to continue past the old pivot. Hold **A/D** to move the
-view left/right. The keys work during a drag. WASD and RMB use the fitted
-opening distance as their speed reference at every zoom level. Keyboard
-travel covers 0.5 opening distances per second and RMB panning covers
-0.0015 opening distances per pixel. The interactive near clipping plane is 1 mm.
-LMB rotation is 0.005 radians per pixel at every distance.
+orbit or **RMB** to pan. Scroll to zoom along the view, continuing past the
+orbit pivot without locking at the minimum radius, or press **R** to reset.
+Hold **W/S** to travel forward/back along the view. The **LMB** orbit radius
+shrinks on approach. Hold W or scroll in to continue past the old pivot. Hold
+**A/D** to move the view left/right. The keys work during a drag. WASD, RMB
+and close-range wheel steps use the fitted opening distance as their speed
+reference at every zoom level. Keyboard travel covers 0.5 opening distances per
+second, close-range wheel zoom steps 0.01 opening distances per scroll line,
+and RMB panning covers 0.0015 opening distances per pixel. The interactive near
+clipping plane is 1 mm. LMB rotation is 0.005 radians per pixel at every
+distance.
 The 13-view contact sheet remains the fit evidence.
 
 The interactive camera frames the loaded scene from its world bounds: once

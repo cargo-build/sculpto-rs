@@ -2182,6 +2182,54 @@ impl OrbitCamera {
         camera.translation = self.target + self.radial() * self.distance;
         camera.rotation = self.orientation();
     }
+
+    /// Move the eye along the viewing axis (`step < 0` approaches, `step > 0` retreats).
+    /// Shrinks or grows the orbit radius inside `[min_distance, max_distance]` and slides
+    /// the pivot once either bound is reached, so neither wheel zoom nor `W`/`S` hits an
+    /// invisible wall in front of the model.
+    fn dolly(&mut self, step: f32) {
+        let radius = self.distance;
+        let next = (radius + step).clamp(self.min_distance, self.max_distance);
+        let pivot_shift = self.orientation() * Vec3::Z * step - self.radial() * (next - radius);
+        self.target += pivot_shift;
+        self.distance = next;
+    }
+
+    /// Signed view-axis travel for a wheel scroll (`zoom > 0` approaches, `zoom < 0` retreats).
+    /// Scales geometrically (`WHEEL_ZOOM_BASE` per line) above the close-range knee and holds a
+    /// steady fraction of the fitted opening distance inside it so close inspection passes
+    /// smoothly through an offset pivot and backing out recovers at the same rate.
+    fn wheel_step(&self, zoom: f32) -> f32 {
+        let rate = -WHEEL_ZOOM_BASE.ln();
+        let min_step = (self.home.3 * WHEEL_MIN_STEP_FRACTION).max(MIN_ORBIT_RADIUS);
+        let knee = min_step / rate;
+        let radius = self.distance.max(MIN_ORBIT_RADIUS);
+        let zoom = zoom.clamp(-40.0, 40.0);
+        if zoom > 0.0 {
+            if radius <= knee {
+                -zoom * min_step
+            } else {
+                let to_knee = (radius / knee).ln() / rate;
+                if zoom <= to_knee {
+                    radius * (-rate * zoom).exp() - radius
+                } else {
+                    (knee - radius) - (zoom - to_knee) * min_step
+                }
+            }
+        } else {
+            let out = -zoom;
+            if radius >= knee {
+                radius * (rate * out).exp() - radius
+            } else {
+                let to_knee = (knee - radius) / min_step;
+                if out <= to_knee {
+                    out * min_step
+                } else {
+                    knee * (rate * (out - to_knee)).exp() - radius
+                }
+            }
+        }
+    }
 }
 
 /// Frame the first loaded scene from its world bounds so a 1.8 m character and
@@ -2241,11 +2289,13 @@ fn fit_camera_to_scene(
     info!("viewer: auto-fit target={target:?} radius={radius:.3} distance={distance:.3}");
 }
 
-/// Keyboard and pan rates use the fitted opening distance as their unit.
+/// Keyboard, pan and close-range wheel rates use the fitted opening distance as their unit.
 const TRAVEL_PER_SECOND: f32 = 0.5;
 const PAN_PER_PIXEL: f32 = 0.0015;
 const ORBIT_RADIANS_PER_PIXEL: f32 = 0.005;
 const MAX_ORBIT_PITCH: f32 = 1.45;
+const WHEEL_ZOOM_BASE: f32 = 1.0 - 0.12;
+const WHEEL_MIN_STEP_FRACTION: f32 = 0.01;
 
 /// Interactive orbit, pan and zoom with view-relative WASD travel. A drag that began on the
 /// timeline scrubs the clip and leaves the camera alone.
@@ -2299,8 +2349,8 @@ fn orbit_controls(
         orbit.target += (-right * delta.x + up * delta.y) * pan_scale;
     }
     if zoom.abs() > f32::EPSILON {
-        orbit.distance =
-            (orbit.distance * (1.0 - zoom * 0.12)).clamp(orbit.min_distance, orbit.max_distance);
+        let step = orbit.wheel_step(zoom);
+        orbit.dolly(step);
     }
 
     let axis = |positive, negative| {
@@ -2312,16 +2362,11 @@ fn orbit_controls(
     );
     let travel =
         direction.normalize_or_zero() * (TRAVEL_PER_SECOND * opening_distance * time.delta_secs());
-    let radius = orbit.distance;
     if travel.x != 0.0 {
         orbit.target += rotation * Vec3::X * travel.x;
     }
     if travel.y != 0.0 {
-        let requested = radius + travel.y;
-        let next = requested.clamp(orbit.min_distance, orbit.max_distance);
-        let pivot_shift = rotation * Vec3::Z * travel.y - orbit.radial() * (next - radius);
-        orbit.target += pivot_shift;
-        orbit.distance = next;
+        orbit.dolly(travel.y);
     }
 
     let Ok(mut transform) = cameras.single_mut() else {
@@ -4081,6 +4126,98 @@ mod tests {
             previous_eye = eye;
         }
         assert!((previous_eye - target).dot(forward) > 0.0);
+    }
+
+    fn wheel_lines(y: f32) -> MouseWheel {
+        MouseWheel {
+            unit: bevy::input::mouse::MouseScrollUnit::Line,
+            x: 0.0,
+            y,
+            window: Entity::PLACEHOLDER,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        }
+    }
+
+    #[test]
+    fn wheel_zoom_passes_through_an_offset_pivot_along_the_view_axis() {
+        let (mut app, camera) = orbit_test_app(true);
+        let pivot = Vec3::new(-0.15, 1.47, 0.09);
+        let opening = 2.0;
+        let yaw = -0.35;
+        let pitch = 0.17;
+        let look_offset = -0.59;
+        let forward = Quat::from_euler(bevy::math::EulerRot::YXZ, yaw, pitch + look_offset, 0.0)
+            * Vec3::NEG_Z;
+        {
+            let mut orbit = app.world_mut().resource_mut::<OrbitCamera>();
+            orbit.fit(pivot, opening);
+            orbit.yaw = yaw;
+            orbit.pitch = pitch;
+            orbit.look_offset = look_offset;
+            orbit.distance = MIN_ORBIT_RADIUS;
+        }
+        app.update();
+        let start_eye = app.world().get::<Transform>(camera).unwrap().translation;
+        let step = opening * WHEEL_MIN_STEP_FRACTION;
+        let mut previous_eye = start_eye;
+        for _ in 0..5 {
+            app.world_mut().write_message(wheel_lines(1.0));
+            app.update();
+            let eye = app.world().get::<Transform>(camera).unwrap().translation;
+            assert!((eye - previous_eye).abs_diff_eq(forward * step, 1e-5));
+            previous_eye = eye;
+        }
+        assert!((previous_eye - pivot).dot(forward) > 0.0);
+        assert_eq!(
+            app.world().resource::<OrbitCamera>().distance,
+            MIN_ORBIT_RADIUS
+        );
+
+        app.world_mut().write_message(wheel_lines(-5.0));
+        app.update();
+        let recovered_eye = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(recovered_eye.abs_diff_eq(start_eye, 1e-5));
+    }
+
+    #[test]
+    fn wheel_zoom_matches_batched_scrolls_and_reverses_across_the_close_range_knee() {
+        let (mut single, cam_single) = orbit_test_app(true);
+        let (mut batched, cam_batched) = orbit_test_app(true);
+        for app in [&mut single, &mut batched] {
+            app.world_mut().resource_mut::<OrbitCamera>().distance = 0.5;
+        }
+        for _ in 0..10 {
+            single.world_mut().write_message(wheel_lines(1.0));
+            single.update();
+        }
+        batched.world_mut().write_message(wheel_lines(10.0));
+        batched.update();
+
+        let eye_single = single
+            .world()
+            .get::<Transform>(cam_single)
+            .unwrap()
+            .translation;
+        let eye_batched = batched
+            .world()
+            .get::<Transform>(cam_batched)
+            .unwrap()
+            .translation;
+        assert!(eye_single.abs_diff_eq(eye_batched, 1e-5));
+        assert!(
+            single.world().resource::<OrbitCamera>().distance < 0.2,
+            "10 notches from 0.5 m cross into the close-range knee"
+        );
+
+        batched.world_mut().write_message(wheel_lines(-10.0));
+        batched.update();
+        assert!((batched.world().resource::<OrbitCamera>().distance - 0.5).abs() < 1e-5);
+        assert!(batched
+            .world()
+            .get::<Transform>(cam_batched)
+            .unwrap()
+            .translation
+            .abs_diff_eq(Vec3::Y + 0.5 * Vec3::Z, 1e-5));
     }
 
     #[test]
