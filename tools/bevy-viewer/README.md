@@ -18,6 +18,21 @@ clipping plane is 1 mm. LMB rotation is 0.005 radians per pixel at every
 distance.
 The 13-view contact sheet remains the fit evidence.
 
+Press **T** to toggle thin black triangle contours on the loaded scene. Hover a
+triangle to outline it in amber and read the mesh name, zero-based
+triangle and vertex indices, world hit position and UV coordinates when present.
+The top-right XYZ indicator follows the view, with X red, Y green and Z blue.
+
+| Drag | Camera pan plane |
+|---|---|
+| RMB | The current view plane |
+| X + RMB | World YZ, profile |
+| Y + RMB | World XZ, horizontal |
+| Z + RMB | World XY, frontal |
+| Shift + RMB | Vertical plane along the camera heading |
+
+Axis keys take priority in X, Y, Z order. Ctrl + RMB moves the figure.
+
 The interactive camera frames the loaded scene from its world bounds: once
 geometry exists it measures the AABB, puts the orbit target at its centre and
 derives the opening distance and the zoom range from that radius, so a 1.8 m
@@ -43,7 +58,7 @@ not expose in a plain shell. Build and run inside the shipped dev shell
 `LD_LIBRARY_PATH` is needed:
 
 ```sh
-nix develop -c cargo build -j 2
+nix develop -c cargo build
 nix develop -c ./target/debug/cloth-viewer --interactive \
   --glb ~/Models/sculpto-cloth-fixture-20261115/peanut-r105.glb
 ```
@@ -226,6 +241,7 @@ printf '{"cmd":"state"}\n' | socat - UNIX-CONNECT:/tmp/opencode/task/viewer.sock
 | `{"cmd":"playback","paused":true,"speed":0.25}` | pause and slow the clip (`0.05..4`) |
 | `{"cmd":"seek","seconds":0.7}` | pause the loaded actor clip at the requested time within its duration |
 | `{"cmd":"skeleton","level":2}` | `0` off, `1` primary chain, `2` every driven joint |
+| `{"cmd":"triangles","enabled":true,"cursor":[640,450]}` | Set contours and optionally pin a hover sample in logical viewport pixels. Omit `cursor` to follow the window pointer. Read the resulting hit from `state.triangles.hover`. |
 | `{"cmd":"capture","path":"/abs/shot.png"}` | screenshot of the window (interactive) or the render target (headless); absolute `.png`/`.jpg` path, parent directories created — the file lands a frame later, poll it |
 | `{"cmd":"quit"}` | answer, then close the process |
 

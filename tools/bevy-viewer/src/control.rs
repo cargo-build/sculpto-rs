@@ -81,6 +81,10 @@ pub enum Command {
     Skeleton {
         level: u8,
     },
+    Triangles {
+        enabled: bool,
+        cursor: Option<[f32; 2]>,
+    },
     Capture {
         path: String,
     },
@@ -387,6 +391,25 @@ pub fn parse_request(line: &str) -> Result<Command, String> {
             }
             Ok(Command::Skeleton { level: level as u8 })
         }
+        "triangles" => {
+            let enabled = object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or("triangles needs \"enabled\": true or false")?;
+            let cursor = match object.get("cursor") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(entries)) => {
+                    let [x, y] = entries.as_slice() else {
+                        return Err("\"cursor\" must be [x, y] in viewport pixels".to_owned());
+                    };
+                    let x = x.as_f64().ok_or("cursor x must be a number")?;
+                    let y = y.as_f64().ok_or("cursor y must be a number")?;
+                    Some([finite_f32(x, "cursor x")?, finite_f32(y, "cursor y")?])
+                }
+                _ => return Err("\"cursor\" must be [x, y] in viewport pixels".to_owned()),
+            };
+            Ok(Command::Triangles { enabled, cursor })
+        }
         "capture" => Ok(Command::Capture {
             path: absolute_png_path(&required_string(object, "path")?)?,
         }),
@@ -597,6 +620,7 @@ pub struct Snapshot {
     pub paused: bool,
     pub speed: f32,
     pub skeleton: u8,
+    pub triangles: Value,
     pub camera_mode: &'static str,
     pub camera_target: [f32; 3],
     pub camera_yaw: f32,
@@ -646,6 +670,7 @@ impl Snapshot {
             "morph_weights": self.morph_weights,
             "cloth": self.cloth,
             "skeleton": self.skeleton,
+            "triangles": self.triangles,
             "camera": {
                 "mode": self.camera_mode,
                 "target": self.camera_target,
@@ -713,6 +738,7 @@ pub fn help_json() -> String {
             "seek": {"seconds": "pause the selected actor clip at an exact time within its duration"},
             "playback": {"paused": "true|false", "speed": format!("{MIN_SPEED}..{MAX_SPEED}")},
             "skeleton": {"level": "0 off, 1 primary chain, 2 every driven joint"},
+            "triangles": {"enabled": "boolean", "cursor": "optional [x, y] in logical viewport pixels"},
             "capture": {"path": "absolute .png path; written asynchronously, poll the file"},
             "quit": "close the viewer window"
         }
@@ -791,6 +817,13 @@ mod tests {
             Command::Target {
                 joint: None,
                 point: Some([0.1, -0.2, 1.5])
+            }
+        );
+        assert_eq!(
+            parse_request(r#"{"cmd":"triangles","enabled":true,"cursor":[320,240]}"#).unwrap(),
+            Command::Triangles {
+                enabled: true,
+                cursor: Some([320.0, 240.0]),
             }
         );
     }
@@ -887,6 +920,7 @@ mod tests {
             paused: true,
             speed: 0.5,
             skeleton: 2,
+            triangles: json!({"available": true, "enabled": false, "hover": null}),
             camera_mode: "orbit",
             camera_target: [0.0, 0.9, 0.0],
             camera_yaw: 0.0,
@@ -955,8 +989,17 @@ mod tests {
     fn help_lists_every_command() {
         let value: Value = serde_json::from_str(&help_json()).expect("valid JSON");
         for command in [
-            "state", "help", "joint", "view", "target", "clip", "playback", "skeleton", "capture",
+            "state",
+            "help",
+            "joint",
+            "view",
+            "target",
+            "clip",
+            "playback",
+            "skeleton",
+            "capture",
             "quit",
+            "triangles",
         ] {
             assert!(
                 value["commands"].get(command).is_some(),

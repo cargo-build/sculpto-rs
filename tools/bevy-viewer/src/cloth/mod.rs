@@ -19,12 +19,17 @@ use surface::Surface;
 use worker::{Goal, Sample, Worker};
 
 pub(super) struct LiveClothPlugin;
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct LiveClothSystems;
+
 impl Plugin for LiveClothPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ClothStatus>().add_systems(
             PostUpdate,
             (discover, attach, simulate)
                 .chain()
+                .in_set(LiveClothSystems)
                 .after(bevy::transform::TransformSystems::Propagate),
         );
     }

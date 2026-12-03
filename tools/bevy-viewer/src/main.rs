@@ -4,9 +4,13 @@
 //! `--control <socket>` publishes the agent control socket (see `control.rs`).
 mod bank;
 mod cloth;
+mod contours;
 mod control;
 mod facets;
+mod inspection;
 mod number_entry;
+mod orientation;
+mod pan;
 mod timeline;
 
 use bevy::asset::RenderAssetUsages;
@@ -1112,6 +1116,7 @@ fn main() {
     if let Some(bank) = bank {
         app.insert_resource(bank);
     }
+    app.add_plugins(inspection::InspectionPlugin);
     if options.interactive {
         // The strip reads a window's input and draws in that window, so a headless or a
         // fixed-capture run never runs it. It shows the frame's own seek, clip change and time.
@@ -1933,6 +1938,7 @@ fn setup(
                 ));
                 for line in [
                     "LMB sideways orbit · up/down look · RMB pan · wheel zoom",
+                    "X/Y/Z+RMB profile / ground / front · Shift+RMB heading plane",
                     "W/S approach or retreat · A/D move sideways",
                     "Ctrl+LMB turn figure · Ctrl+RMB move sideways",
                     "Shift+LMB aim sun · lower is warmer",
@@ -1945,7 +1951,7 @@ fn setup(
                     },
                     "Space pause · Left/Right one frame · Ctrl+, slower · Ctrl+. faster",
                     "LMB on the timeline seeks · R reset camera · L lit/flat · N face normals",
-                    "F3 rig · B bones · H help",
+                    "T triangle contours and hover · F3 rig · B bones · H help",
                     "Hover node = name",
                 ] {
                     card.spawn((
@@ -2012,6 +2018,8 @@ fn setup(
                 ));
             });
         timeline::spawn(&mut commands);
+        orientation::spawn(&mut commands);
+        inspection::spawn_hud(&mut commands);
     }
 }
 
@@ -2343,10 +2351,8 @@ fn orbit_controls(
     let rotation = orbit.orientation();
     let opening_distance = orbit.home.3;
     if buttons.pressed(MouseButton::Right) && !moving_character {
-        let right = rotation * Vec3::X;
-        let up = rotation * Vec3::Y;
         let pan_scale = opening_distance * PAN_PER_PIXEL;
-        orbit.target += (-right * delta.x + up * delta.y) * pan_scale;
+        orbit.target += pan::displacement(rotation, delta, &keys) * pan_scale;
     }
     if zoom.abs() > f32::EPSILON {
         let step = orbit.wheel_step(zoom);
@@ -2829,6 +2835,7 @@ type SceneMeshFilter = (
     Without<SkelJoint>,
     Without<SkelBone>,
     Without<ReviewGround>,
+    Without<contours::ContourMesh>,
 );
 
 /// Reflect the asset on screen into the profile the control socket reports.
@@ -2951,6 +2958,7 @@ fn control_service(
     mut selection: ResMut<ClipSelection>,
     mut playback: ResMut<Playback>,
     mut skel: ResMut<SkelMode>,
+    mut triangles: ResMut<inspection::Inspection>,
     scene: ControlScene,
     graph: Option<Res<PlayerGraph>>,
     mut players: Query<(&mut AnimationPlayer, &AnimationGraphHandle)>,
@@ -3018,6 +3026,11 @@ fn control_service(
                     paused: playback.paused,
                     speed: playback.speed,
                     skeleton: skel.level,
+                    triangles: serde_json::json!({
+                        "available": triangles.available,
+                        "enabled": triangles.enabled,
+                        "hover": triangles.hover,
+                    }),
                     camera_mode: if orbit.is_some() { "orbit" } else { "fixed" },
                     camera_target: orbit
                         .as_ref()
@@ -3221,6 +3234,18 @@ fn control_service(
                     "note": "the overlay rebuilds on the next frame",
                 }))
             }
+            control::Command::Triangles { enabled, cursor } => match (enabled, triangles.available)
+            {
+                (true, false) => {
+                    control::error_json("the render adapter cannot draw triangle contours")
+                }
+                _ => {
+                    triangles.enabled = enabled;
+                    triangles.cursor = cursor.map(Vec2::from_array);
+                    triangles.hover = None;
+                    control::ok_json(serde_json::json!({"triangles_enabled": enabled}))
+                }
+            },
             control::Command::Capture { path } => {
                 let request_sent = match (config.interactive, target.as_ref()) {
                     (true, _) => {
@@ -4055,6 +4080,56 @@ mod tests {
             let target = Vec3::Y + Vec3::new(-0.18, -0.09, 0.0);
             assert!(orbit.target.abs_diff_eq(target, 1e-5));
             assert_eq!((orbit.yaw, orbit.pitch, orbit.distance), (0.0, 0.0, radius));
+        }
+    }
+
+    #[test]
+    fn right_drag_uses_the_selected_plane_and_respects_character_control() {
+        for (key, shift, ctrl, expected) in [
+            (
+                Some(KeyCode::KeyX),
+                false,
+                false,
+                Vec3::new(0.0, -0.09, -0.18),
+            ),
+            (
+                Some(KeyCode::KeyY),
+                false,
+                false,
+                Vec3::new(-0.18, 0.0, 0.09),
+            ),
+            (
+                Some(KeyCode::KeyZ),
+                false,
+                false,
+                Vec3::new(-0.18, -0.09, 0.0),
+            ),
+            (None, true, false, Vec3::new(0.0, -0.09, 0.18)),
+            (Some(KeyCode::KeyX), false, true, Vec3::ZERO),
+        ] {
+            let (mut app, camera) = orbit_test_app(true);
+            let before = app.world().get::<Transform>(camera).unwrap().translation;
+            if let Some(key) = key {
+                press(&mut app, key);
+            }
+            if shift {
+                press(&mut app, KeyCode::ShiftLeft);
+            }
+            if ctrl {
+                press(&mut app, KeyCode::ControlLeft);
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Right);
+            app.world_mut().write_message(MouseMotion {
+                delta: Vec2::new(40.0, -20.0),
+            });
+            app.update();
+            let after = app.world().get::<Transform>(camera).unwrap().translation;
+            assert!(
+                (after - before).abs_diff_eq(expected, 1e-5),
+                "{key:?} {after:?}"
+            );
         }
     }
 
