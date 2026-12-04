@@ -1153,6 +1153,7 @@ fn main() {
         .insert_resource(FlatMode(config.flat))
         .init_resource::<number_entry::NumberEntry>()
         .init_resource::<timeline::Timeline>()
+        .init_resource::<wardrobe::ButtonGesture>()
         .insert_resource(facets::FaceNormals(
             std::env::var_os("SCULPTO_VIEWER_FACE_NORMALS").is_some_and(|value| value != "0"),
         ))
@@ -1249,7 +1250,11 @@ fn main() {
         .add_systems(
             Update,
             (
-                wardrobe::input.before(watch_tick),
+                wardrobe::input
+                    .before(watch_tick)
+                    .before(orbit_controls)
+                    .before(character_controls)
+                    .before(light_controls),
                 wardrobe::show.after(watch_tick).after(control_service),
             ),
         )
@@ -1290,6 +1295,7 @@ fn main() {
 /// changes the shading and the cast shadow.
 fn character_controls(
     config: Res<ViewerConfig>,
+    wardrobe: Res<wardrobe::ButtonGesture>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut motion: MessageReader<MouseMotion>,
@@ -1310,7 +1316,7 @@ fn character_controls(
     for event in motion.read() {
         delta += event.delta;
     }
-    if buttons.pressed(MouseButton::Left) {
+    if buttons.pressed(MouseButton::Left) && !wardrobe.held {
         pose.yaw -= delta.x * 0.005;
         pose.pitch = (pose.pitch - delta.y * 0.005).clamp(-1.2, 1.2);
     }
@@ -2322,14 +2328,22 @@ const WHEEL_MIN_STEP_FRACTION: f32 = 0.01;
 
 /// Interactive orbit, pan and zoom with view-relative WASD travel. A drag that began on the
 /// timeline scrubs the clip and leaves the camera alone.
-#[allow(clippy::too_many_arguments)]
+fn plain_left_press(buttons: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>) -> bool {
+    buttons.just_pressed(MouseButton::Left)
+        && !keys.any_pressed([
+            KeyCode::ShiftLeft,
+            KeyCode::ShiftRight,
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+        ])
+}
+
 fn orbit_controls(
     config: Res<ViewerConfig>,
-    timeline: Res<timeline::Timeline>,
+    (timeline, wardrobe): (Res<timeline::Timeline>, Res<wardrobe::ButtonGesture>),
     orbit: Option<ResMut<OrbitCamera>>,
     time: Res<Time>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (buttons, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
     (mut motion, mut wheel): (MessageReader<MouseMotion>, MessageReader<MouseWheel>),
     mut cameras: Query<&mut Transform, With<Camera3d>>,
 ) {
@@ -2360,6 +2374,7 @@ fn orbit_controls(
         && !moving_light
         && !moving_character
         && !timeline.scrubbing
+        && !wardrobe.held
     {
         orbit.drag(delta);
     }
@@ -2399,6 +2414,7 @@ fn orbit_controls(
 /// Shift+LMB aims the sun and grades its light by elevation.
 fn light_controls(
     config: Res<ViewerConfig>,
+    wardrobe: Res<wardrobe::ButtonGesture>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut motion: MessageReader<MouseMotion>,
@@ -2412,6 +2428,7 @@ fn light_controls(
     if delta == Vec2::ZERO
         || !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
         || !buttons.pressed(MouseButton::Left)
+        || wardrobe.held
     {
         return;
     }
@@ -3859,6 +3876,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .add_message::<MouseMotion>()
+            .init_resource::<wardrobe::ButtonGesture>()
             .add_systems(Update, light_controls);
         let sun = app
             .world_mut()
@@ -3920,6 +3938,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<timeline::Timeline>()
+            .init_resource::<wardrobe::ButtonGesture>()
             .add_message::<MouseMotion>()
             .add_message::<MouseWheel>()
             .add_systems(Update, orbit_controls);

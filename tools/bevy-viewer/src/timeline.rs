@@ -230,15 +230,8 @@ pub(crate) fn read(
         timeline.scrubbing = held && buttons.pressed(MouseButton::Left);
         return;
     };
-    let plain = !keys.any_pressed([
-        KeyCode::ShiftLeft,
-        KeyCode::ShiftRight,
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-    ]);
     let down = buttons.pressed(MouseButton::Left);
-    let begun =
-        plain && buttons.just_pressed(MouseButton::Left) && node.contains_point(*transform, cursor);
+    let begun = crate::plain_left_press(&buttons, &keys) && node.contains_point(*transform, cursor);
     if !(begun || (held && down)) {
         return;
     }

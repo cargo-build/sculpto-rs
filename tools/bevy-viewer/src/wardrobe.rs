@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy::ui::{BorderColor, ComputedNode, Display, UiGlobalTransform};
 
 use crate::bank::{self, Dress};
-use crate::{request_slot, ViewerConfig, WatchState};
+use crate::{plain_left_press, request_slot, ViewerConfig, WatchState};
 
 const AMBER: Color = Color::srgb(0.95, 0.77, 0.2);
 const IDLE: Color = Color::srgba(1.0, 0.82, 0.15, 0.12);
@@ -15,6 +15,11 @@ const HOVER: Color = Color::srgba(1.0, 0.82, 0.15, 0.3);
 /// The button: its node is the hit area and carries the label.
 #[derive(Component)]
 pub(crate) struct WardrobeButton;
+
+#[derive(Default, Resource)]
+pub(crate) struct ButtonGesture {
+    pub(crate) held: bool,
+}
 
 type HitArea<'w, 's> = Query<
     'w,
@@ -72,27 +77,30 @@ fn hovered(windows: &Query<&Window>, button: &HitArea) -> bool {
 /// `U`, or a plain left press on the button, stages the other half of the committed slot.
 pub(crate) fn input(
     config: Res<ViewerConfig>,
-    keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    (keys, buttons): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     windows: Query<&Window>,
     button: HitArea,
+    mut gesture: ResMut<ButtonGesture>,
     bank: Option<ResMut<bank::Bank>>,
     watch: Option<ResMut<WatchState>>,
 ) {
+    if buttons.just_released(MouseButton::Left) || !buttons.pressed(MouseButton::Left) {
+        gesture.held = false;
+    }
     if !config.interactive {
         return;
     }
     let (Some(mut bank), Some(mut watch)) = (bank, watch) else {
         return;
     };
-    let pressed = keys.just_pressed(KeyCode::KeyU)
-        || (buttons.just_pressed(MouseButton::Left) && hovered(&windows, &button));
-    if !pressed {
+    let clicked = plain_left_press(&buttons, &keys) && hovered(&windows, &button);
+    if !keys.just_pressed(KeyCode::KeyU) && !clicked {
         return;
     }
     let Some(target) = bank.wardrobe_toggle() else {
         return;
     };
+    gesture.held |= clicked && buttons.pressed(MouseButton::Left);
     if let Err(error) = request_slot(&mut bank, &mut watch, target) {
         bank.error = Some(error);
     }
@@ -132,9 +140,11 @@ pub(crate) fn show(
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use bevy::input::mouse::{MouseMotion, MouseWheel};
+
     use super::*;
     use crate::bank::Selection;
-    use crate::WatchFiles;
+    use crate::{orbit_controls, timeline, OrbitCamera, WatchFiles};
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -236,6 +246,7 @@ mod tests {
         })
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<ButtonGesture>()
         .insert_resource(bank)
         .insert_resource(watch(&dir))
         .add_systems(Update, (input, show).chain());
@@ -434,6 +445,87 @@ mod tests {
             "a hidden card takes no click"
         );
         scene.release();
+    }
+
+    #[test]
+    fn a_modified_left_press_on_the_button_does_not_swap_the_slot() {
+        for key in [KeyCode::ShiftLeft, KeyCode::ControlRight] {
+            let mut scene = scene(fixture_bank(true), true);
+            scene.cursor(Some(Vec2::new(10.0, 5.0)));
+            scene.key(key);
+            scene.click();
+            scene.app.update();
+            assert_eq!(scene.bank().requested, None, "{key:?} belongs to the scene");
+        }
+    }
+
+    #[test]
+    fn a_drag_started_on_the_button_leaves_the_camera_until_release() {
+        let mut scene = scene(fixture_bank(true), true);
+        let eye = Vec3::new(0.0, 1.0, 3.0);
+        scene
+            .app
+            .insert_resource(OrbitCamera::looking_at(eye, Vec3::Y))
+            .init_resource::<Time>()
+            .init_resource::<timeline::Timeline>()
+            .add_message::<MouseMotion>()
+            .add_message::<MouseWheel>()
+            .add_systems(Update, orbit_controls.after(input));
+        let camera = scene
+            .app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::from_translation(eye)))
+            .id();
+        let motion = MouseMotion {
+            delta: Vec2::new(60.0, 18.0),
+        };
+        scene.cursor(Some(Vec2::new(10.0, 5.0)));
+        scene.click();
+        scene.app.world_mut().write_message(motion);
+        scene.app.update();
+        assert_eq!(scene.bank().requested, Some(Selection::Undressed(0)));
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<Transform>(camera)
+                .unwrap()
+                .translation,
+            eye
+        );
+
+        scene.cursor(Some(Vec2::new(600.0, 400.0)));
+        scene
+            .app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        scene.app.world_mut().write_message(motion);
+        scene.app.update();
+        assert_eq!(
+            scene
+                .app
+                .world()
+                .get::<Transform>(camera)
+                .unwrap()
+                .translation,
+            eye
+        );
+
+        scene.release();
+        scene.app.update();
+        scene.click();
+        scene.app.world_mut().write_message(motion);
+        scene.app.update();
+        assert_ne!(
+            scene
+                .app
+                .world()
+                .get::<Transform>(camera)
+                .unwrap()
+                .translation,
+            eye
+        );
     }
 
     #[test]

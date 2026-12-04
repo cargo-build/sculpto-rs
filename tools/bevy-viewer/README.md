@@ -379,7 +379,9 @@ cannot be paired.
 Every slot opens dressed. For a paired slot the controls card carries one button,
 `Show undressed (U)` or `Show dressed (U)`, and **U** is the same operation. The label
 names what a press shows; both act on the view the viewer is committed to, so a press
-while a half is still loading turns back. The swap goes through the slot loader: the
+while a half is still loading turns back. A plain left press on the button owns the
+drag until release. Shift or Ctrl presses use the scene's controls.
+The swap goes through the slot loader: the
 camera, light rig, figure pose and pause/speed stay where they are, and the clip
 restarts at 0 like any slot change. A swap that fails keeps the half on screen and the
 card says `Load failed; previous slot kept`. Unpaired slots show no button and ignore
