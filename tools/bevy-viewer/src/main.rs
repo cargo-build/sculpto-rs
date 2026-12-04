@@ -12,6 +12,7 @@ mod number_entry;
 mod orientation;
 mod pan;
 mod timeline;
+mod wardrobe;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::core_pipeline::oit::{resolve::is_oit_supported, OrderIndependentTransparencySettings};
@@ -1245,6 +1246,13 @@ fn main() {
                 .before(hover_joint_name),
         )
         .add_systems(Update, bank_keyboard.before(watch_tick))
+        .add_systems(
+            Update,
+            (
+                wardrobe::input.before(watch_tick),
+                wardrobe::show.after(watch_tick).after(control_service),
+            ),
+        )
         .add_systems(Update, clip_label.after(watch_tick))
         .add_systems(Update, hover_joint_name)
         .add_systems(Update, facets::update)
@@ -1936,7 +1944,7 @@ fn setup(
                     },
                     TextColor(status_colour),
                 ));
-                for line in [
+                let mut lines = vec![
                     "LMB sideways orbit · up/down look · RMB pan · wheel zoom",
                     "X/Y/Z+RMB profile / ground / front · Shift+RMB heading plane",
                     "W/S approach or retreat · A/D move sideways",
@@ -1953,7 +1961,11 @@ fn setup(
                     "LMB on the timeline seeks · R reset camera · L lit/flat · N face normals",
                     "T triangle contours and hover · F3 rig · B bones · H help",
                     "Hover node = name",
-                ] {
+                ];
+                if bank.as_deref().is_some_and(bank::Bank::has_wardrobe) {
+                    lines.push("U or the button swaps dressed / undressed");
+                }
+                for line in lines {
                     card.spawn((
                         Text::new(line),
                         TextFont {
@@ -1984,6 +1996,9 @@ fn setup(
                         TextColor(Color::WHITE),
                         WatchLine,
                     ));
+                }
+                if bank.is_some() {
+                    wardrobe::spawn(card);
                 }
                 if let Some(control) = config.control.as_deref() {
                     card.spawn((
@@ -2572,32 +2587,33 @@ fn select_clip(
     start_actor_clip(&graph, wanted, &mut players);
 }
 
-/// Keyboard and socket requests stage a fresh scene, including for a return to rest.
+/// Keyboard, socket and wardrobe requests stage a fresh scene, including for a
+/// return to rest or to the other half of a pair.
 fn request_slot(
     bank: &mut bank::Bank,
     watch: &mut WatchState,
     index: bank::Selection,
 ) -> Result<(), String> {
-    let slot = bank
-        .slot(index)
-        .ok_or_else(|| format!("bank has no selection {}", index.value()))?;
+    let view = bank
+        .view(index)
+        .ok_or_else(|| format!("bank has no selection {}", index.describe()))?;
     let bytes =
-        std::fs::read(&slot.asset).map_err(|error| format!("{}: {error}", slot.asset.display()))?;
+        std::fs::read(view.asset).map_err(|error| format!("{}: {error}", view.asset.display()))?;
     let names = glb_animation_names_bytes(&bytes).ok_or("bank asset is not a valid GLB")?;
-    if slot
+    if view
         .clip
-        .is_some_and(|clip| names.get(clip) != slot.clip_name.as_ref())
+        .is_some_and(|clip| names.get(clip).map(String::as_str) != view.clip_name)
     {
         return Err(format!(
             "selection {index:?}: expected clip is absent from the asset"
         ));
     }
-    watch.files.dir = slot
+    watch.files.dir = view
         .asset
         .parent()
         .ok_or("bank asset has no parent")?
         .to_path_buf();
-    watch.files.stage = slot
+    watch.files.stage = view
         .asset
         .file_stem()
         .ok_or("bank asset has no stem")?
@@ -3152,6 +3168,24 @@ fn control_service(
                 }
                 _ => control::error_json("inspection requires --bank"),
             },
+            control::Command::Wardrobe { undressed } => match (bank.as_mut(), watch.as_mut()) {
+                (Some(bank), Some(watch)) => match bank.wardrobe_target(undressed) {
+                    Err(error) => control::error_json(&error),
+                    // The half asked for is the one on screen or already on its way.
+                    Ok(target) if target == bank.committed() => {
+                        control::ok_json(serde_json::json!({
+                            "requested": target.value(), "undressed": undressed, "staged": false,
+                        }))
+                    }
+                    Ok(target) => match request_slot(bank, watch, target) {
+                        Ok(()) => control::ok_json(serde_json::json!({
+                            "requested": target.value(), "undressed": undressed, "staged": true,
+                        })),
+                        Err(error) => control::error_json(&error),
+                    },
+                },
+                _ => control::error_json("wardrobe requires --bank"),
+            },
             control::Command::Clip { .. } if bank.is_some() => {
                 control::error_json("use slot to select an entry in --bank mode")
             }
@@ -3526,7 +3560,7 @@ fn watch_tick(
         ));
         if let (Some(bank), Some(index)) = (bank.as_mut(), pending.bank_slot) {
             selection.0 = bank
-                .slot(index)
+                .view(index)
                 .expect("staged bank slot")
                 .clip
                 .unwrap_or(usize::MAX);

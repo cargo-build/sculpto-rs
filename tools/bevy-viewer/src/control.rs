@@ -71,6 +71,10 @@ pub enum Command {
     Slot {
         index: usize,
     },
+    /// Show one half of the paired slot the viewer is committed to.
+    Wardrobe {
+        undressed: bool,
+    },
     Seek {
         seconds: f32,
     },
@@ -345,6 +349,16 @@ pub fn parse_request(line: &str) -> Result<Command, String> {
             }
         }
         "inspection" => Ok(Command::Inspection),
+        "wardrobe" => {
+            let undressed = match object.get("undressed") {
+                Some(Value::Bool(undressed)) => *undressed,
+                None | Some(Value::Null) => {
+                    return Err("wardrobe needs \"undressed\": true or false".to_string())
+                }
+                Some(_) => return Err("\"undressed\" must be true or false".to_string()),
+            };
+            Ok(Command::Wardrobe { undressed })
+        }
         "clip" | "slot" => {
             let index = object
                 .get("index")
@@ -735,6 +749,9 @@ pub fn help_json() -> String {
             "clip": {"index": "actor clip index; see clip.count in state"},
             "slot": {"index": "zero-based bank entry; see state.bank.slots"},
             "inspection": "open the optional disassembled rest asset (Ctrl+0)",
+            "wardrobe": {
+                "undressed": "true shows the undressed half of the committed paired slot, false its dressed one; see state.bank.wardrobe"
+            },
             "seek": {"seconds": "pause the selected actor clip at an exact time within its duration"},
             "playback": {"paused": "true|false", "speed": format!("{MIN_SPEED}..{MAX_SPEED}")},
             "skeleton": {"level": "0 off, 1 primary chain, 2 every driven joint"},
@@ -826,6 +843,28 @@ mod tests {
                 cursor: Some([320.0, 240.0]),
             }
         );
+    }
+
+    #[test]
+    fn wardrobe_needs_an_explicit_half() {
+        assert_eq!(
+            parse_request(r#"{"cmd":"wardrobe","undressed":true}"#).unwrap(),
+            Command::Wardrobe { undressed: true }
+        );
+        assert_eq!(
+            parse_request(r#"{"cmd":"wardrobe","undressed":false}"#).unwrap(),
+            Command::Wardrobe { undressed: false }
+        );
+        let error = parse_request(r#"{"cmd":"wardrobe"}"#).expect_err("must reject");
+        assert!(error.contains("needs \"undressed\""), "{error}");
+        for request in [
+            r#"{"cmd":"wardrobe","undressed":"yes"}"#,
+            r#"{"cmd":"wardrobe","undressed":1}"#,
+            r#"{"cmd":"wardrobe","undressed":null}"#,
+        ] {
+            let error = parse_request(request).expect_err(request);
+            assert!(error.contains("undressed"), "{request} -> {error}");
+        }
     }
 
     #[test]
@@ -995,6 +1034,9 @@ mod tests {
             "view",
             "target",
             "clip",
+            "slot",
+            "inspection",
+            "wardrobe",
             "playback",
             "skeleton",
             "capture",

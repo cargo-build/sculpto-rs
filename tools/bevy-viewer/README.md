@@ -238,6 +238,7 @@ printf '{"cmd":"state"}\n' | socat - UNIX-CONNECT:/tmp/opencode/task/viewer.sock
 | `{"cmd":"clip","index":1}` | restart the chosen actor clip; the cloth clip keeps running |
 | `{"cmd":"slot","index":3}` | select a posed asset or named clip in `--bank` mode |
 | `{"cmd":"inspection"}` | select the optional disassembled rest asset in a bank |
+| `{"cmd":"wardrobe","undressed":true}` | show the undressed half of the paired slot on screen; `false` shows its dressed half again (see [Wardrobe toggle](#wardrobe-toggle-paired-bank-slots)) |
 | `{"cmd":"playback","paused":true,"speed":0.25}` | pause and slow the clip (`0.05..4`) |
 | `{"cmd":"seek","seconds":0.7}` | pause the loaded actor clip at the requested time within its duration |
 | `{"cmd":"skeleton","level":2}` | `0` off, `1` primary chain, `2` every driven joint |
@@ -345,7 +346,8 @@ angle. `SCULPTO_VIEWER_AMBIENT` sets the ambient brightness.
 loads `Animation0` and `Animation1`; the cloth clip keeps running).
 `--interactive --bank <manifest.json>` accepts a version-1 manifest with a nonempty
 `slots` array. Each entry names a GLB asset, a display name and either a clip name or
-`null` for rest. Plain digits select slots 0–9 immediately. Hold Ctrl while typing a
+`null` for rest; an optional `undressed` path pairs the slot with the same figure
+without its garments ([wardrobe toggle](#wardrobe-toggle-paired-bank-slots)). Plain digits select slots 0–9 immediately. Hold Ctrl while typing a
 slot number. The viewer shows the digits and selects the slot 1.35 seconds after the
 last digit, including after Ctrl is released. Numbers beyond the bank select the last
 slot. An optional top-level `inspection` entry has the same fields and a null clip.
@@ -356,6 +358,40 @@ Editing the asset stages its new geometry on the next load.
 
 In the Emily bank, 0 opens A-pose, 1 opens T-pose and 2–9 play named Mixamo clips.
 Click the figure for keyboard focus. H toggles the controls card.
+
+## Wardrobe toggle (paired bank slots)
+
+A bank slot pairs its asset with the same figure without its garments through an
+optional `undressed` path:
+
+```json
+{"version": 1, "slots": [
+  {"name": "Outfit", "asset": "dressed.glb", "clip": "Walk", "undressed": "body.glb"},
+  {"name": "Plain", "asset": "dressed.glb", "clip": null}]}
+```
+
+The path resolves like `asset`: relative to the manifest, canonicalized, and it must
+be a GLB. The undressed file plays the slot's clip **by name** at its own index, so
+both halves show the same motion. A clip the undressed file lacks refuses the bank
+with the available names instead of falling back to rest, and the `inspection` entry
+cannot be paired.
+
+Every slot opens dressed. For a paired slot the controls card carries one button,
+`Show undressed (U)` or `Show dressed (U)`, and **U** is the same operation. The label
+names what a press shows; both act on the view the viewer is committed to, so a press
+while a half is still loading turns back. The swap goes through the slot loader: the
+camera, light rig, figure pose and pause/speed stay where they are, and the clip
+restarts at 0 like any slot change. A swap that fails keeps the half on screen and the
+card says `Load failed; previous slot kept`. Unpaired slots show no button and ignore
+`U`; Ctrl+0 keeps its own asset.
+
+`{"cmd":"wardrobe","undressed":true}` stages the undressed half of the committed slot
+and `false` its dressed half. The reply carries `requested` (the slot), `undressed` and
+`staged`, which is `false` when that half is already on screen or on its way.
+`state.bank.wardrobe` describes the paired slot on screen:
+`{"undressed": false, "requested": null}` names the half that `asset.sha256` belongs
+to and the half still loading. It is `null` for an unpaired slot or the inspection
+asset, and `state.bank.slots[].undressed` names each paired file.
 
 ## Timeline
 

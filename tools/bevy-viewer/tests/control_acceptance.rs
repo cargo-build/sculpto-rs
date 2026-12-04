@@ -13,11 +13,15 @@ use std::time::{Duration, Instant};
 
 fn viewer_binary() -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let debug_bin = manifest_dir.join("target/debug/cloth-viewer");
-    if debug_bin.exists() {
-        return debug_bin;
-    }
-    manifest_dir.join("../../target/debug/cloth-viewer")
+    // A shared target directory keeps the binary away from the manifest: honor it first.
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(|dir| PathBuf::from(dir).join("debug/cloth-viewer"))
+        .filter(|bin| bin.exists())
+        .or_else(|| {
+            let debug_bin = manifest_dir.join("target/debug/cloth-viewer");
+            debug_bin.exists().then_some(debug_bin)
+        })
+        .unwrap_or_else(|| manifest_dir.join("../../target/debug/cloth-viewer"))
 }
 
 fn find_vulkan_loader() -> Option<String> {
@@ -417,6 +421,214 @@ fn await_bank_slot(viewer: &Viewer, slot: usize) -> serde_json::Value {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Poll until slot `slot` is on screen with the half `undressed` names. `None`
+/// expects an unpaired slot, whose `wardrobe` is `null`.
+fn await_half(viewer: &Viewer, slot: usize, undressed: Option<bool>) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let state = ask(&viewer.socket, r#"{"cmd":"state"}"#);
+        let half = match undressed {
+            Some(undressed) => state["bank"]["wardrobe"]["undressed"] == undressed,
+            None => state["bank"]["wardrobe"].is_null(),
+        };
+        if half
+            && state["asset"]["loaded"] == true
+            && state["asset"]["pending"] == false
+            && state["bank"]["current"] == slot
+            && state["bank"]["requested"].is_null()
+        {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "slot {slot} undressed {undressed:?} did not load: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A file whose JSON chunk still reads but whose binary chunk is gone: the bank
+/// admits it and the scene loader rejects it.
+fn without_binary_chunk(bytes: &[u8]) -> Vec<u8> {
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("chunk length")) as usize;
+    bytes[..20 + json_len].to_vec()
+}
+
+/// The wardrobe through the real socket: the normal entry opens dressed, both
+/// transitions load, each digest is its file's, the camera stays and the dressed
+/// digest returns. An unpaired slot refuses the command, and a half that fails to
+/// load keeps the dressed view on screen.
+#[test]
+fn wardrobe_swaps_a_paired_slot_and_restores_the_dressed_digest() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dressed = fixtures
+        .join("synthetic.glb")
+        .canonicalize()
+        .expect("dressed fixture");
+    let undressed = fixtures
+        .join("tier1.glb")
+        .canonicalize()
+        .expect("undressed fixture");
+    let dressed_bytes = std::fs::read(&dressed).expect("dressed fixture");
+    let (dressed_sha, undressed_sha) = (
+        sha256_hex(&dressed_bytes),
+        sha256_hex(&std::fs::read(&undressed).expect("undressed fixture")),
+    );
+    let dir = std::env::temp_dir().join(format!("cloth-viewer-wardrobe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("work dir");
+    let broken = dir.join("broken.glb");
+    std::fs::write(&broken, without_binary_chunk(&dressed_bytes)).expect("broken fixture");
+    let bank = dir.join("bank.json");
+    std::fs::write(
+        &bank,
+        serde_json::json!({"version": 1, "slots": [
+            {"name": "Outfit", "asset": dressed, "clip": null, "undressed": undressed},
+            {"name": "Plain", "asset": dressed, "clip": null},
+            {"name": "Broken", "asset": dressed, "clip": null, "undressed": broken},
+        ]})
+        .to_string(),
+    )
+    .expect("bank manifest");
+    let Some(mut viewer) = Viewer::start_mode(&bank, "wardrobe", "--bank") else {
+        return;
+    };
+
+    let first = await_half(&viewer, 0, Some(false));
+    assert_eq!(
+        first["asset"]["sha256"],
+        dressed_sha.as_str(),
+        "the normal entry opens dressed"
+    );
+    assert_eq!(
+        first["bank"]["wardrobe"],
+        serde_json::json!({"undressed": false, "requested": null})
+    );
+    assert_eq!(
+        first["bank"]["slots"][0]["undressed"],
+        undressed.to_string_lossy().as_ref()
+    );
+    assert!(first["bank"]["slots"][1]["undressed"].is_null());
+    let camera = first["camera"].clone();
+
+    let shown = ask(&viewer.socket, r#"{"cmd":"wardrobe","undressed":true}"#);
+    assert_eq!(
+        shown,
+        serde_json::json!({
+            "ok": true, "protocol": 1, "requested": 0, "undressed": true, "staged": true
+        })
+    );
+    let bare = await_half(&viewer, 0, Some(true));
+    assert_eq!(
+        bare["asset"]["sha256"],
+        undressed_sha.as_str(),
+        "the undressed file is on screen"
+    );
+    assert_eq!(
+        bare["bank"]["wardrobe"],
+        serde_json::json!({"undressed": true, "requested": null})
+    );
+    assert_eq!(bare["camera"], camera, "the camera stays through the swap");
+    assert_eq!(
+        ask(&viewer.socket, r#"{"cmd":"wardrobe","undressed":true}"#)["staged"],
+        false,
+        "the half on screen is not staged again"
+    );
+
+    let back = ask(&viewer.socket, r#"{"cmd":"wardrobe","undressed":false}"#);
+    assert_eq!(back["staged"], true, "{back}");
+    let returned = await_half(&viewer, 0, Some(false));
+    assert_eq!(
+        returned["asset"]["sha256"],
+        dressed_sha.as_str(),
+        "the dressed digest returns"
+    );
+    assert_eq!(
+        returned["camera"], camera,
+        "the camera stays through the way back"
+    );
+
+    for request in [
+        r#"{"cmd":"wardrobe"}"#,
+        r#"{"cmd":"wardrobe","undressed":"yes"}"#,
+    ] {
+        let refused = ask(&viewer.socket, request);
+        assert_eq!(refused["ok"], false, "{request} -> {refused}");
+    }
+    assert_eq!(
+        ask(&viewer.socket, r#"{"cmd":"slot","index":1}"#)["ok"],
+        true
+    );
+    let plain = await_half(&viewer, 1, None);
+    assert_eq!(plain["asset"]["sha256"], dressed_sha.as_str());
+    let refused = ask(&viewer.socket, r#"{"cmd":"wardrobe","undressed":true}"#);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no undressed asset"),
+        "{refused}"
+    );
+
+    // A half the loader rejects leaves the dressed view and its digest on screen.
+    assert_eq!(
+        ask(&viewer.socket, r#"{"cmd":"slot","index":2}"#)["ok"],
+        true
+    );
+    let before = await_half(&viewer, 2, Some(false));
+    assert_eq!(before["asset"]["sha256"], dressed_sha.as_str());
+    assert_eq!(
+        before["camera"], camera,
+        "the camera stays on the broken slot"
+    );
+    assert_eq!(
+        ask(&viewer.socket, r#"{"cmd":"wardrobe","undressed":true}"#)["staged"],
+        true,
+        "the bank admits the file; the loader is what rejects it"
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let kept = loop {
+        let state = ask(&viewer.socket, r#"{"cmd":"state"}"#);
+        if state["bank"]["error"].is_string() && state["asset"]["pending"] == false {
+            break state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the broken half never failed: {state}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        kept["bank"]["error"], "Load failed; previous slot kept",
+        "{kept}"
+    );
+    assert_eq!(
+        kept["bank"]["wardrobe"],
+        serde_json::json!({"undressed": false, "requested": null})
+    );
+    assert_eq!(
+        kept["asset"]["sha256"],
+        dressed_sha.as_str(),
+        "still the dressed file"
+    );
+    assert_eq!(kept["asset"]["failed"], true, "{kept}");
+    assert_eq!(
+        kept["asset"]["loaded"], true,
+        "the previous scene is on screen"
+    );
+    assert_eq!(
+        kept["camera"], camera,
+        "the camera stays through the failure"
+    );
+
+    let quit = ask(&viewer.socket, r#"{"cmd":"quit"}"#);
+    assert_eq!(quit["ok"], true, "{quit}");
+    let status = viewer.child.wait().expect("viewer exits after quit");
+    assert!(status.success(), "clean exit after quit: {status:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Private Mixamo bank: every slot, actual motion, opacity, camera and exact rest return.
