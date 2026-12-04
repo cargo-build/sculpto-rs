@@ -2,16 +2,16 @@ default:
     @just --list
 
 build:
-    cargo build -j 2
+    cargo build
 
 test:
-    cargo test -j 2
+    cargo test
 
 fmt-check:
     cargo fmt --check
 
 clippy:
-    cargo clippy --all-targets -j 2 -- -D warnings
+    cargo clippy --all-targets -- -D warnings
 
 [positional-arguments]
 test-real home *options:

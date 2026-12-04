@@ -14,7 +14,7 @@ private. Label generated PNGs when publishing geometry review evidence.
   without the private wrapper or asset payloads.
 - Use jj for mutations and `git diff` for reads. Confirm the task bookmark before
   edits/builds. `jj describe` → `jj new`. Land on public `main` after checks.
-- `cargo build`, at most two jobs. `just gate` runs fmt, Clippy `-D warnings` and tests.
+- `cargo build` uses Cargo's default parallelism. `just gate` runs fmt, Clippy `-D warnings` and tests.
   Parsing changes also run `just test-real /path/to/BodySlide` on the explicit fixture.
 - In `sculpto-rs-wrapper/repos/sculpto-rs`, follow wrapper AGENTS,
   issue, rules and map. Update affected bindings and metrics. Run wrapper `just gate`
@@ -26,11 +26,11 @@ private. Label generated PNGs when publishing geometry review evidence.
 ## Start here — engine help
 
 ```sh
-cargo build -p sculpto-cli -j 2
+cargo build -p sculpto-cli
 target/debug/sculpto --help
 target/debug/sculpto commands --json
 target/debug/sculpto run --cmd version
-cargo build -p boethos-cli -j 2
+cargo build -p boethos-cli
 target/debug/boethos --help
 ```
 
