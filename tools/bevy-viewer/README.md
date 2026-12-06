@@ -22,6 +22,9 @@ Press **T** to toggle thin black triangle contours on the loaded scene. Hover a
 triangle to outline it in amber and read the mesh name, zero-based
 triangle and vertex indices, world hit position and UV coordinates when present.
 The top-right XYZ indicator follows the view, with X red, Y green and Z blue.
+Below it, `Pos` shows the camera's world coordinates and `Look (deg)` shows the
+angles from its viewing direction to the positive X, Y and Z axes. For each
+axis, 0° points along it, 90° across it, and 180° in the opposite direction.
 
 | Drag | Camera pan plane |
 |---|---|

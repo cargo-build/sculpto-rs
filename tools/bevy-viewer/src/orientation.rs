@@ -1,6 +1,10 @@
 use bevy::prelude::*;
 
-const CENTER: Vec2 = Vec2::splat(45.0);
+const INSET: f32 = 12.0;
+const GIZMO_SIZE: f32 = 90.0;
+const READOUT_GAP: f32 = 6.0;
+const PANEL_COLOR: Color = Color::srgba(0.025, 0.03, 0.045, 0.78);
+const CENTER: Vec2 = Vec2::splat(GIZMO_SIZE * 0.5);
 const RADIUS: f32 = 28.0;
 
 #[derive(Clone, Copy)]
@@ -38,6 +42,9 @@ struct AxisPiece {
     part: Part,
 }
 
+#[derive(Component)]
+struct CameraReadout;
+
 enum Part {
     Shaft,
     ArrowWing(f32),
@@ -49,13 +56,13 @@ pub(super) fn spawn(commands: &mut Commands) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: px(12),
-                right: px(12),
-                width: px(90),
-                height: px(90),
+                top: px(INSET),
+                right: px(INSET),
+                width: px(GIZMO_SIZE),
+                height: px(GIZMO_SIZE),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.025, 0.03, 0.045, 0.78)),
+            BackgroundColor(PANEL_COLOR),
         ))
         .with_children(|gizmo| {
             for axis in AXES {
@@ -88,6 +95,21 @@ pub(super) fn spawn(commands: &mut Commands) {
                 ));
             }
         });
+    commands.spawn((
+        CameraReadout,
+        Text::default(),
+        TextFont::from_font_size(13.0),
+        TextLayout::no_wrap(),
+        TextColor(Color::srgb(0.90, 0.93, 0.97)),
+        BackgroundColor(PANEL_COLOR),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(INSET + GIZMO_SIZE + READOUT_GAP),
+            right: px(INSET),
+            padding: UiRect::axes(px(8), px(4)),
+            ..default()
+        },
+    ));
 }
 
 pub(super) fn install(app: &mut App) {
@@ -97,6 +119,7 @@ pub(super) fn install(app: &mut App) {
 fn orient(
     cameras: Query<&Transform, With<Camera3d>>,
     mut pieces: Query<(&AxisPiece, &mut Node, &mut UiTransform, &mut ZIndex)>,
+    mut readout: Query<&mut Text, With<CameraReadout>>,
 ) {
     let Ok(camera) = cameras.single() else {
         return;
@@ -145,6 +168,26 @@ fn orient(
             }
         }
     }
+
+    let Ok(mut readout) = readout.single_mut() else {
+        return;
+    };
+    let current = camera_readout(camera);
+    if readout.0 != current {
+        readout.0 = current;
+    }
+}
+
+fn camera_readout(camera: &Transform) -> String {
+    let Vec3 { x, y, z } = camera.translation;
+    let angles = camera
+        .forward()
+        .as_vec3()
+        .map(|component| component.clamp(-1.0, 1.0).acos().to_degrees());
+    format!(
+        "Pos        X{x:+7.3}  Y{y:+7.3}  Z{z:+7.3}\nLook (deg) X{:7.1}  Y{:7.1}  Z{:7.1}",
+        angles.x, angles.y, angles.z,
+    )
 }
 
 pub(super) fn place_segment(from: Vec2, to: Vec2, node: &mut Node, transform: &mut UiTransform) {
@@ -156,4 +199,23 @@ pub(super) fn place_segment(from: Vec2, to: Vec2, node: &mut Node, transform: &m
     node.width = px(length);
     node.height = px(2);
     transform.rotation = Rot2::radians(delta.y.atan2(delta.x));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_readout_uses_world_position_and_forward_axis_angles() {
+        let camera = Transform::from_xyz(1.25, -2.0, 3.125);
+        assert_eq!(
+            camera_readout(&camera),
+            "Pos        X +1.250  Y -2.000  Z +3.125\nLook (deg) X   90.0  Y   90.0  Z  180.0",
+        );
+        let turned = camera.looking_to(Vec3::new(1.0, 0.0, 1.0), Vec3::Y);
+        assert_eq!(
+            camera_readout(&turned),
+            "Pos        X +1.250  Y -2.000  Z +3.125\nLook (deg) X   45.0  Y   90.0  Z   45.0",
+        );
+    }
 }
