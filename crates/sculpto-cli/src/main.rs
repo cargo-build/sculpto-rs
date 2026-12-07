@@ -9,6 +9,7 @@ mod blender;
 mod body_neutralize;
 mod garment_control;
 mod garment_uv;
+mod garment_validation;
 mod mcp;
 
 use std::collections::BTreeMap;
@@ -79,6 +80,7 @@ commands:
   garment classify [options] measure a garment into its GarmentKind and profile
   garment proxies [options] export the body's per-contour collision proxies
   garment check [options] count garment/body triangle intersections (measured gate)
+  garment validate-batch validate posed garment topology and contacts from stdin
   garment depth [options] penetration depth of garment vertices inside a body
   garment push [options]  move visible depth violations out to just under a tolerance
   garment stack [options] grade a declared ordered layer stack by contact type
@@ -1633,6 +1635,7 @@ fn to_source(positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
 fn garment(args: &[String]) -> ExitCode {
     let usage = "usage: sculpto garment fit --nif <path> --shape <name> [--body-shape <name>] --body <obj> --out <obj> [--body-ref <obj>] [--manifest <json>] [--collision <obj> --collision-frame source-scene]\n       sculpto garment aura --body <obj> --garment <obj> --out <obj> [--class auto|<kind>]
        sculpto garment dress --body <obj> --garment <obj> [--against <layers.json>] --out <obj> [--clearance <units>] [--contact <units>] [--cuts <n>] [--iterations <n>] [--max-step <units>] [--relax <weight>] [--rounds <n>] [--poke-passes <n>] [--tolerance <units> [--passes <n>]] [--report <json>] [--json]\n       sculpto garment classify --body <obj> --garment <obj>\n       sculpto garment intake --body <obj> --garment <obj>\n       sculpto garment strip --body <obj> --garment <obj> --out <obj>\n       sculpto garment drop-strands --body <obj> --garment <obj> --out <obj> [--attach-epsilon <units>] [--support-distance <units>] [--min-unsupported-share <share>] [--max-area-share <share>] [--max-thickness <units>] [--max-attachment-span-share <share>] [--slices <n>] [--report <json>]\n       sculpto garment proxies --body <obj> --out <obj>\n       sculpto garment check --body <obj> --garment <obj> [--self 1]
+       sculpto garment validate-batch < indexed-pose-stream
        sculpto garment depth --body <obj> --garment <obj> [--json] [--tolerance <units>]
        sculpto garment push --body <obj> --garment <obj> --tolerance <units> --out <obj> [--passes <n>] [--json]
        sculpto garment stack --outfit <layers.json> [--body <obj>] --tolerance <units> [--json]
@@ -1653,6 +1656,7 @@ fn garment(args: &[String]) -> ExitCode {
         [action, rest @ ..] if action == "strip" => garment_strip_inner(rest),
         [action, rest @ ..] if action == "proxies" => garment_proxies_inner(rest),
         [action, rest @ ..] if action == "check" => garment_check_inner(rest),
+        [action, rest @ ..] if action == "validate-batch" => garment_validation::batch(rest),
         [action, rest @ ..] if action == "depth" => garment_depth_inner(rest),
         [action, rest @ ..] if action == "push" => garment_push_inner(rest),
         [action, rest @ ..] if action == "stack" => garment_stack_inner(rest),

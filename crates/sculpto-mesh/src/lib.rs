@@ -38,6 +38,7 @@ pub mod delta_conform;
 pub mod densify;
 pub mod dress;
 pub mod garment;
+pub mod garment_validation;
 pub mod hole_fill;
 pub mod intake;
 pub mod intake_gltf;

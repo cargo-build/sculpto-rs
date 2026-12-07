@@ -178,6 +178,30 @@ type Vec3d = [f64; 3];
 enum ContactScope {
     Any,
     BeyondSharedFeatures,
+    Classified,
+    ClassifiedBeyondShared,
+}
+
+impl ContactScope {
+    fn ignores_shared(self) -> bool {
+        matches!(
+            self,
+            Self::BeyondSharedFeatures | Self::ClassifiedBeyondShared
+        )
+    }
+
+    fn classifies(self) -> bool {
+        matches!(self, Self::Classified | Self::ClassifiedBeyondShared)
+    }
+}
+
+/// The intersection of two finite contact triangles in a sampled pose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriangleContact {
+    Touch,
+    Crossing,
+    CoplanarOverlap,
 }
 
 fn sub64(a: Vec3d, b: Vec3d) -> Vec3d {
@@ -244,7 +268,8 @@ fn coplanar_triangles_intersect(
     b: &[[f64; 3]; 3],
     normal: Vec3d,
     scope: ContactScope,
-) -> bool {
+    shared: ([bool; 3], [bool; 3]),
+) -> Option<TriangleContact> {
     let axis = (0..3)
         .max_by(|&i, &j| {
             normal[i]
@@ -257,18 +282,44 @@ fn coplanar_triangles_intersect(
     let a_2d = [[a[0][u], a[0][v]], [a[1][u], a[1][v]], [a[2][u], a[2][v]]];
     let b_2d = [[b[0][u], b[0][v]], [b[1][u], b[1][v]], [b[2][u], b[2][v]]];
 
+    if scope.classifies() && positive_coplanar_overlap(&a_2d, &b_2d) {
+        return Some(TriangleContact::CoplanarOverlap);
+    }
+
     for i in 0..3 {
         for j in 0..3 {
             if segments_cross_2d(a_2d[i], a_2d[(i + 1) % 3], b_2d[j], b_2d[(j + 1) % 3]) {
-                return true;
+                return Some(TriangleContact::Touch);
             }
         }
     }
 
-    a.iter().zip(&a_2d).any(|(corner, &p)| {
-        (scope == ContactScope::Any || !b.contains(corner)) && point_in_triangle_2d(p, &b_2d)
-    }) || b.iter().zip(&b_2d).any(|(corner, &p)| {
-        (scope == ContactScope::Any || !a.contains(corner)) && point_in_triangle_2d(p, &a_2d)
+    let touches = a_2d
+        .iter()
+        .zip(shared.0)
+        .any(|(&p, shared)| !shared && point_in_triangle_2d(p, &b_2d))
+        || b_2d
+            .iter()
+            .zip(shared.1)
+            .any(|(&p, shared)| !shared && point_in_triangle_2d(p, &a_2d));
+    touches.then_some(TriangleContact::Touch)
+}
+
+fn positive_coplanar_overlap(a: &[[f64; 2]; 3], b: &[[f64; 2]; 3]) -> bool {
+    // An area overlap has a positive interval on every separating axis.
+    [a, b].iter().all(|triangle| {
+        (0..3).all(|i| {
+            let p = triangle[i];
+            let q = triangle[(i + 1) % 3];
+            let span = |corners: &[[f64; 2]; 3]| {
+                let [u, v, w] = corners.map(|r| orient2d(p, q, r));
+                [u.min(v).min(w), u.max(v).max(w)]
+            };
+            let [a_min, a_max] = span(a);
+            let [b_min, b_max] = span(b);
+            let epsilon = POSED_CONTACT_EPSILON * (q[0] - p[0]).hypot(q[1] - p[1]);
+            a_max.min(b_max) - a_min.max(b_min) > epsilon
+        })
     })
 }
 
@@ -356,9 +407,45 @@ fn triangle_plane_interval(p_t: [f64; 3], h: [f64; 3], eps: f64) -> Option<[f64;
     Some([t1.min(t2), t1.max(t2)])
 }
 
-/// Whether two triangles intersect (Möller-style interval testing in f64
-/// with coplanar 2D overlap fallback).
-fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
+// Metres. Absorb numerical noise from evaluated f32 coordinates, below the seam limit.
+const POSED_CONTACT_EPSILON: f64 = 2e-7;
+
+type AcrossEdges = [Option<Vec3>; 3];
+
+struct Adjacent<'a> {
+    vertices: &'a [u32; 3],
+    across: &'a AcrossEdges,
+}
+
+fn crosses_plane(
+    heights: [f64; 3],
+    epsilon: f64,
+    across_edges: &AcrossEdges,
+    normal: Vec3d,
+    origin: Vec3d,
+) -> bool {
+    if heights.iter().any(|h| *h < -epsilon) && heights.iter().any(|h| *h > epsilon) {
+        return true;
+    }
+    // A crossing can land exactly on an interior edge of a triangulated panel.
+    (0..3).any(|corner| {
+        heights[(corner + 1) % 3].abs() <= epsilon
+            && heights[(corner + 2) % 3].abs() <= epsilon
+            && across_edges[corner].is_some_and(|neighbor| {
+                let across = dot64(normal, sub64(to64(neighbor), origin));
+                (heights[corner] > epsilon && across < -epsilon)
+                    || (heights[corner] < -epsilon && across > epsilon)
+            })
+    })
+}
+
+/// Möller-style interval test in f64 with coplanar 2D overlap fallback.
+fn triangle_contact(
+    a: &Trie,
+    b: &Trie,
+    scope: ContactScope,
+    adjacent: Option<(Adjacent<'_>, Adjacent<'_>)>,
+) -> Option<TriangleContact> {
     let a_corners = [to64(a.corners[0]), to64(a.corners[1]), to64(a.corners[2])];
     let b_corners = [to64(b.corners[0]), to64(b.corners[1]), to64(b.corners[2])];
 
@@ -367,7 +454,7 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
     let n_a = cross64(e_a1, e_a2);
     let len_na = dot64(n_a, n_a).sqrt();
     if len_na < DEGENERATE_SPAN {
-        return false;
+        return None;
     }
     let unit_na = [n_a[0] / len_na, n_a[1] / len_na, n_a[2] / len_na];
 
@@ -376,7 +463,7 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
     let n_b = cross64(e_b1, e_b2);
     let len_nb = dot64(n_b, n_b).sqrt();
     if len_nb < DEGENERATE_SPAN {
-        return false;
+        return None;
     }
     let unit_nb = [n_b[0] / len_nb, n_b[1] / len_nb, n_b[2] / len_nb];
 
@@ -394,8 +481,13 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
             sub64(b_corners[2], b_corners[1]),
         ))
         .sqrt();
-    let eps_a = 1e-10 * scale_a.max(1e-9);
-    let eps_b = 1e-10 * scale_b.max(1e-9);
+    let pose_epsilon = if scope.classifies() {
+        POSED_CONTACT_EPSILON
+    } else {
+        0.0
+    };
+    let eps_a = (1e-10 * scale_a.max(1e-9)).max(pose_epsilon);
+    let eps_b = (1e-10 * scale_b.max(1e-9)).max(pose_epsilon);
 
     let h_a = [
         dot64(unit_nb, sub64(a_corners[0], b_corners[0])),
@@ -405,7 +497,7 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
     if (h_a[0] > eps_a && h_a[1] > eps_a && h_a[2] > eps_a)
         || (h_a[0] < -eps_a && h_a[1] < -eps_a && h_a[2] < -eps_a)
     {
-        return false;
+        return None;
     }
 
     let h_b = [
@@ -416,17 +508,30 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
     if (h_b[0] > eps_b && h_b[1] > eps_b && h_b[2] > eps_b)
         || (h_b[0] < -eps_b && h_b[1] < -eps_b && h_b[2] < -eps_b)
     {
-        return false;
+        return None;
     }
 
     let line_dir = cross64(unit_na, unit_nb);
     let len_dir = dot64(line_dir, line_dir).sqrt();
 
+    let shared = if !scope.ignores_shared() {
+        ([false; 3], [false; 3])
+    } else if let Some((a, b)) = &adjacent {
+        (
+            a.vertices.map(|corner| b.vertices.contains(&corner)),
+            b.vertices.map(|corner| a.vertices.contains(&corner)),
+        )
+    } else {
+        (
+            a_corners.map(|corner| b_corners.contains(&corner)),
+            b_corners.map(|corner| a_corners.contains(&corner)),
+        )
+    };
     if h_a.iter().all(|h| h.abs() <= eps_a) && h_b.iter().all(|h| h.abs() <= eps_b) {
-        return coplanar_triangles_intersect(&a_corners, &b_corners, unit_na, scope);
+        return coplanar_triangles_intersect(&a_corners, &b_corners, unit_na, scope, shared);
     }
     if len_dir <= f64::EPSILON {
-        return false;
+        return None;
     }
 
     let d_line = [
@@ -445,44 +550,134 @@ fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
         dot64(sub64(b_corners[2], a_corners[0]), d_line),
     ];
 
-    let interval_a = match triangle_plane_interval(a_t, h_a, eps_a) {
-        Some(iv) => iv,
-        None => return false,
-    };
-    let interval_b = match triangle_plane_interval(b_t, h_b, eps_b) {
-        Some(iv) => iv,
-        None => return false,
-    };
+    let interval_a = triangle_plane_interval(a_t, h_a, eps_a)?;
+    let interval_b = triangle_plane_interval(b_t, h_b, eps_b)?;
 
-    let eps_line = 1e-10 * scale_a.min(scale_b).max(1e-9);
+    let eps_line = (1e-10 * scale_a.min(scale_b).max(1e-9)).max(pose_epsilon);
     let overlap = [
         interval_a[0].max(interval_b[0]),
         interval_a[1].min(interval_b[1]),
     ];
     if overlap[0] > overlap[1] + eps_line {
-        return false;
+        return None;
     }
-    match scope {
-        ContactScope::Any => true,
-        ContactScope::BeyondSharedFeatures => {
-            let shared = a_corners
-                .iter()
-                .zip(a_t)
-                .filter(|(corner, _)| b_corners.contains(corner))
-                .map(|(_, t)| [t, t])
-                .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
-            match shared {
-                Some([start, end]) => overlap[0] < start - eps_line || overlap[1] > end + eps_line,
-                None => true,
-            }
+    if scope.ignores_shared() {
+        let shared = shared
+            .0
+            .into_iter()
+            .zip(a_t)
+            .filter(|(shared, _)| *shared)
+            .map(|(_, t)| [t, t])
+            .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+        if shared.is_some_and(|[start, end]| {
+            overlap[0] >= start - eps_line && overlap[1] <= end + eps_line
+        }) {
+            return None;
         }
     }
+    if overlap[1] - overlap[0] > eps_line
+        && adjacent.is_some_and(|(a, b)| {
+            crosses_plane(h_a, eps_a, a.across, unit_nb, b_corners[0])
+                && crosses_plane(h_b, eps_b, b.across, unit_na, a_corners[0])
+        })
+    {
+        Some(TriangleContact::Crossing)
+    } else {
+        Some(TriangleContact::Touch)
+    }
+}
+
+fn triangles_intersect(a: &Trie, b: &Trie, scope: ContactScope) -> bool {
+    triangle_contact(a, b, scope, None).is_some()
 }
 
 fn triangles(pos: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<Trie> {
     tris.iter()
         .map(|t| Trie::new([pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]]))
         .collect()
+}
+
+/// An indexed surface for repeated triangle queries within one evaluated pose.
+pub(crate) struct ContactSurface<'topology> {
+    bvh: Bvh,
+    topology: &'topology [[u32; 3]],
+    across_edges: Vec<AcrossEdges>,
+}
+
+fn across_edges(tries: &[Trie], topology: &[[u32; 3]]) -> Vec<AcrossEdges> {
+    let mut incident = std::collections::HashMap::<_, Vec<_>>::new();
+    for (index, keys) in topology.iter().enumerate() {
+        for corner in 0..3 {
+            let mut edge = [keys[(corner + 1) % 3], keys[(corner + 2) % 3]];
+            edge.sort_unstable();
+            incident.entry(edge).or_default().push((index, corner));
+        }
+    }
+    let mut opposite = vec![[None; 3]; tries.len()];
+    for faces in incident.values() {
+        if let &[(left, a), (right, b)] = faces.as_slice()
+            && left != right
+        {
+            opposite[left][a] = Some(tries[right].corners[b]);
+            opposite[right][b] = Some(tries[left].corners[a]);
+        }
+    }
+    opposite
+}
+
+impl<'topology> ContactSurface<'topology> {
+    pub(crate) fn new(
+        positions: &[[f32; 3]],
+        faces: &[[u32; 3]],
+        topology: &'topology [[u32; 3]],
+    ) -> Self {
+        let tries = triangles(positions, faces);
+        Self {
+            across_edges: across_edges(&tries, topology),
+            topology,
+            bvh: Bvh::build(tries),
+        }
+    }
+
+    pub(crate) fn pairs(
+        &self,
+        other: &Self,
+        same_surface: bool,
+        mut visit: impl FnMut(usize, usize, TriangleContact) -> bool,
+    ) -> bool {
+        let scope = if same_surface {
+            ContactScope::ClassifiedBeyondShared
+        } else {
+            ContactScope::Classified
+        };
+        for (left, probe) in self.bvh.tries.iter().enumerate() {
+            let mut stop = false;
+            other.bvh.query(probe, 1e-6, &mut |right| {
+                if !stop
+                    && (!same_surface || right > left)
+                    && let Some(kind) = triangle_contact(
+                        probe,
+                        &other.bvh.tries[right],
+                        scope,
+                        Some((self.adjacent(left), other.adjacent(right))),
+                    )
+                {
+                    stop = visit(left, right, kind);
+                }
+            });
+            if stop {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn adjacent(&self, index: usize) -> Adjacent<'_> {
+        Adjacent {
+            vertices: &self.topology[index],
+            across: &self.across_edges[index],
+        }
+    }
 }
 
 /// Intersecting triangle pairs (index within each list), for diagnosis.
@@ -1541,6 +1736,59 @@ fn percentile(sorted: &[f32], fraction: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posed_contacts_distinguish_a_free_rim_from_a_crossing_on_a_welded_edge() {
+        let first = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let second = [
+            [0.1, 0.2, 0.],
+            [0.6, 0.2, 0.],
+            [0.25, 0.2, 0.3],
+            [0.25, 0.2, -0.3],
+        ];
+        let faces = [[0, 1, 2], [1, 0, 3]];
+        let skin = ContactSurface::new(&first, &[[0, 1, 2]], &[[0, 1, 2]]);
+        let kinds = |other: &ContactSurface<'_>| {
+            let mut kinds = Vec::new();
+            skin.pairs(other, false, |_, _, kind| {
+                kinds.push(kind);
+                false
+            });
+            kinds
+        };
+        assert_eq!(
+            kinds(&ContactSurface::new(&second, &faces[..1], &faces[..1])),
+            [TriangleContact::Touch]
+        );
+        assert_eq!(
+            kinds(&ContactSurface::new(&second, &faces, &faces)),
+            [TriangleContact::Crossing; 2]
+        );
+        let overlap = ContactSurface::new(&first, &[[0, 1, 2]], &[[0, 1, 2]]);
+        assert_eq!(kinds(&overlap), [TriangleContact::CoplanarOverlap]);
+    }
+
+    #[test]
+    fn distinct_panels_crossing_at_coincident_posed_edges_are_not_a_seam() {
+        let points = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0.5, 1., 0.],
+            [0.5, -1., 0.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0.5, 0., 1.],
+            [0.5, 0., -1.],
+        ];
+        let faces = [[0, 1, 2], [1, 0, 3], [4, 5, 6], [5, 4, 7]];
+        let panels = ContactSurface::new(&points, &faces, &faces);
+        let mut crossings = 0;
+        panels.pairs(&panels, true, |_, _, kind| {
+            crossings += usize::from(kind == TriangleContact::Crossing);
+            false
+        });
+        assert_eq!(crossings, 4);
+    }
 
     #[test]
     fn zero_classified_plane_endpoint_has_its_exact_projection() {

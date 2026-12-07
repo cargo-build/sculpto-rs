@@ -133,6 +133,28 @@ catalog paths. Private body, garment, texture and animation assets are not
 distributed with this repository. Generated models and renders belong in a
 separate output directory.
 
+### Validate sampled dressed geometry
+
+`sculpto garment validate-batch` reads an indexed surface stream from stdin.
+The first line is a JSON object with `version: 1`, `first_failure`, `skin`,
+`cover` and `layers`. Each surface gives its `vertices` count and ordered
+`triangles`. The layer list assigns every cover triangle once. A layer has a
+`name`, global cover `triangles`, named `openings` with ordered `vertices`,
+and named `seams` with corresponding vertex `pairs`.
+
+Send Rest first, then each evaluated pose. A pose contains little-endian
+float64 XYZ triples in metres, first for skin and then for cover. Read one
+JSON response after each pose. It gives a `blocking` count and typed findings
+in the input index streams. The host attaches clip and time. A blocking
+response ends a `first_failure` stream. The diagnostic stream continues
+until EOF. Invalid and incomplete streams return an error.
+
+Coincident Rest positions and declared seam pairs establish layer
+connectivity. Undeclared boundary edges, non-manifold edges, gaps above
+10 µm, body crossings, and self-contacts beyond physical adjacency block.
+Tangential and coplanar body contacts have distinct classifications.
+Each response covers its submitted pose.
+
 ### Bake original garment materials onto a control
 
 The optional native Blender adapter accepts a digest-pinned original extracted
