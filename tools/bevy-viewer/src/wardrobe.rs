@@ -239,7 +239,6 @@ mod tests {
             report_mode: false,
             debug_scene: false,
             interactive,
-            flat: false,
             asset_file: String::new(),
             status: "InProgress".into(),
             control: None,

@@ -325,24 +325,34 @@ unit-length render normals under `state.cloth`.
 
 ## Review lighting
 
-The viewer supplies a directional sun and subtle cool skylight for every
-lit review. The sun starts at 55° with white light. **Shift+LMB** aims it.
+Interactive and headless reviews start in **Daylight** mode. A directional
+sun casts shadows. Four cool skylights and a soft, warm ground bounce keep
+dark seams and underside folds readable as you orbit the figure. Skylight
+and bounce stay fixed while you aim the sun.
+
+**Shift+LMB** aims the sun. It starts at 55° with white light. Drag toward
+the horizon for warmer, dimmer light and longer shadows. The matte review
+ground receives the shadow in an interactive review. **Ctrl+LMB** turns the
+figure and **Ctrl+RMB** moves it sideways under the same sun.
+
 Drag **LMB** sideways to circle the horizontal pivot. Drag up or down to
 look from the current eye position. Both use 0.005 radians per pixel.
 W/S follows the new line of sight. **R** restores the fitted camera.
 The socket's `camera.pitch` locates the eye on the orbit and `camera.look_pitch`
 reports its viewing angle. The `view` command can restore both independently.
-Lower it toward the horizon for warmer, dimmer light and longer shadows.
-The matte ground receives the shadow in an interactive review. **Ctrl+LMB**
-turns the figure and **Ctrl+RMB** moves it sideways under the same sun.
 
-`F3` adds the optional fill and rim and `SCULPTO_VIEWER_THREE_POINT` seeds
-that rig. `L` switches to unlit materials against a black background for
-seam, silhouette and palette checks. `SCULPTO_VIEWER_FLAT` seeds that view.
+**F3** switches between Daylight and the legacy **Single-key** diagnostic
+rig. Single-key uses the original sun intensity and a dim ambient floor.
+Set `SCULPTO_VIEWER_SINGLE_KEY=1` or `SCULPTO_VIEWER_THREE_POINT=0` to
+start there for a diagnostic capture. **L** hides the lights and ground
+and shows unlit materials against the dark backdrop. Set
+`SCULPTO_VIEWER_FLAT=1` to start flat.
 
-Headless captures use the same sunlight. Set
-`SCULPTO_VIEWER_SUN_ELEVATION_DEG` within 2–83 for a repeatable starting
-angle. `SCULPTO_VIEWER_AMBIENT` sets the ambient brightness.
+Set `SCULPTO_VIEWER_SUN_ELEVATION_DEG` within 2–83 for a repeatable
+starting angle. `SCULPTO_VIEWER_AMBIENT` overrides the ambient brightness
+in either lit rig, including zero. The defaults are 550 in Daylight and
+125 in Single-key. `SCULPTO_VIEWER_NO_SHADOWS=1` disables the sun's shadow
+map. For headless captures,
 `SCULPTO_VIEWER_GROUND=1` adds the matte ground and
 `SCULPTO_VIEWER_TURNTABLE_YAW` sets the opening figure angle.
 `0` selects the idle clip and `1` the walk clip of a rigged GLB (the actor graph

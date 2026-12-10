@@ -8,6 +8,7 @@ mod contours;
 mod control;
 mod facets;
 mod inspection;
+mod lighting;
 mod number_entry;
 mod orientation;
 mod pan;
@@ -23,6 +24,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use lighting::ReviewGround;
 use serde::{Deserialize, Serialize};
 
 fn env_f32(key: &str, default: f32) -> f32 {
@@ -77,9 +79,6 @@ struct ViewerConfig {
     report_mode: bool,
     debug_scene: bool,
     interactive: bool,
-    /// Seed for the review lighting: flat hides the light rig and renders
-    /// unlit materials. `L` flips it at runtime in the interactive viewer.
-    flat: bool,
     asset_file: String,
     /// Operator-facing status of the result on screen: `ReadyToShowProgress`
     /// when it is finished and verified, `InProgress` while it is not.
@@ -88,38 +87,6 @@ struct ViewerConfig {
     /// agent name the same address.
     control: Option<String>,
 }
-
-/// Runtime lit/flat state; `SCULPTO_VIEWER_FLAT` seeds it and `L` flips it.
-#[derive(Resource, Clone, Copy)]
-struct FlatMode(bool);
-
-/// Marks the review lights so flat mode can hide the rig without touching it.
-#[derive(Component)]
-struct ReviewLight;
-
-/// Fill and rim lights for the optional three-point rig.
-#[derive(Component)]
-struct FillLight;
-
-/// The directional sun casts the scene's shadow.
-#[derive(Component)]
-struct KeyLight;
-
-/// Review ground: it exists only to receive the key light's shadow in the
-/// interactive window, which is how a turntable turn proves the light is
-/// runtime rather than baked onto the model.
-#[derive(Component)]
-struct ReviewGround;
-
-/// Review rig: one key light by default; `F3` adds the fill/rim pair.
-#[derive(Resource, Clone, Copy)]
-struct RigMode {
-    three_point: bool,
-}
-
-/// Materials flattened by the flat mode, so switching back restores them.
-#[derive(Resource, Default)]
-struct FlatFlipped(Vec<AssetId<StandardMaterial>>);
 
 /// Opacity for **every** actor material while the skeleton overlay is on — body,
 /// bra and panty alike. The operator's default is 85 % (2026-11-17),
@@ -180,48 +147,6 @@ struct GlassRestore(Vec<AssetId<StandardMaterial>>);
 /// cast shadows sweep across the figure as it turns.
 #[derive(Component)]
 struct ReviewModel;
-
-/// Direction and elevation of the review sun.
-#[derive(Resource, Clone, Copy)]
-struct SunOrbit {
-    azimuth: f32,
-    elevation: f32,
-}
-
-impl SunOrbit {
-    const DEFAULT_ELEVATION_DEG: f32 = 55.0;
-    const MIN_ELEVATION: f32 = 2.0_f32.to_radians();
-    const MAX_ELEVATION: f32 = 83.0_f32.to_radians();
-
-    fn new(elevation_degrees: f32) -> Self {
-        let degrees = if elevation_degrees.is_finite() {
-            elevation_degrees
-        } else {
-            Self::DEFAULT_ELEVATION_DEG
-        };
-        Self {
-            azimuth: 3.0_f32.atan2(2.0),
-            elevation: degrees
-                .to_radians()
-                .clamp(Self::MIN_ELEVATION, Self::MAX_ELEVATION),
-        }
-    }
-
-    fn transform(self) -> Transform {
-        let (height, horizontal) = self.elevation.sin_cos();
-        let (east, north) = self.azimuth.sin_cos();
-        let toward_sun = Vec3::new(horizontal * east, height, horizontal * north);
-        Transform::IDENTITY.looking_to(-toward_sun, Vec3::Y)
-    }
-
-    fn lighting(self) -> (Color, f32) {
-        let height = (self.elevation.to_degrees() / 45.0).clamp(0.0, 1.0);
-        let daylight = height * height * (3.0 - 2.0 * height);
-        let color = Color::linear_rgb(1.0, 0.40 + 0.60 * daylight, 0.18 + 0.82 * daylight);
-        let illuminance = 3_500.0 + 3_000.0 * daylight;
-        (color, illuminance)
-    }
-}
 
 /// Character pose under the fixed light: Ctrl+LMB rotates the figure, Ctrl+RMB
 /// moves it sideways; the default mouse keeps the camera controls.
@@ -1055,7 +980,6 @@ fn main() {
         report_mode: options.report,
         debug_scene: options.debug_scene,
         interactive: options.interactive,
-        flat: std::env::var("SCULPTO_VIEWER_FLAT").is_ok(),
         asset_file,
         status: format!(
             "{}{}",
@@ -1118,6 +1042,7 @@ fn main() {
         app.insert_resource(bank);
     }
     app.add_plugins(inspection::InspectionPlugin);
+    lighting::install(&mut app, |key| std::env::var(key).ok());
     if options.interactive {
         // The strip reads a window's input and draws in that window, so a headless or a
         // fixed-capture run never runs it. It shows the frame's own seek, clip change and time.
@@ -1136,30 +1061,21 @@ fn main() {
     }
     app.insert_resource(asset_profile)
         .insert_resource(ActorMaterials::default())
-        .insert_resource(FlatFlipped::default())
         .insert_resource(ClipSelection(requested_clip.unwrap_or(0)))
         .insert_resource(InPlaceEnabled(
             std::env::var("SCULPTO_VIEWER_IN_PLACE").map_or(true, |value| value != "0"),
         ))
-        .insert_resource(SunOrbit::new(env_f32(
-            "SCULPTO_VIEWER_SUN_ELEVATION_DEG",
-            SunOrbit::DEFAULT_ELEVATION_DEG,
-        )))
         .insert_resource(CharacterPose {
             yaw: env_f32("SCULPTO_VIEWER_TURNTABLE_YAW", 0.0),
             pitch: 0.0,
             offset: Vec3::ZERO,
         })
-        .insert_resource(FlatMode(config.flat))
         .init_resource::<number_entry::NumberEntry>()
         .init_resource::<timeline::Timeline>()
         .init_resource::<wardrobe::ButtonGesture>()
         .insert_resource(facets::FaceNormals(
             std::env::var_os("SCULPTO_VIEWER_FACE_NORMALS").is_some_and(|value| value != "0"),
         ))
-        .insert_resource(RigMode {
-            three_point: std::env::var("SCULPTO_VIEWER_THREE_POINT").is_ok(),
-        })
         .insert_resource(SkelMode {
             // 1 = primary chain, 2 = every driven joint; any other value is off.
             // The operator's rule: never show a translucent body without its
@@ -1205,11 +1121,6 @@ fn main() {
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.03)))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.88, 0.93, 1.0),
-            brightness: env_f32("SCULPTO_VIEWER_AMBIENT", 125.0),
-            ..default()
-        })
         .init_resource::<SkelJointsInfo>()
         .add_systems(Startup, setup)
         .add_systems(
@@ -1224,20 +1135,14 @@ fn main() {
                 debug_playback,
                 fit_camera_to_scene,
                 orbit_controls,
-                light_controls,
-                toggle_flat,
-                apply_flat_mode,
-                toggle_rig,
                 toggle_skeleton,
                 apply_skeleton_mode,
                 draw_skeleton,
-                apply_review_visibility,
                 character_controls,
                 apply_character_pose,
                 toggle_help,
             ),
         )
-        // Separate call: the tuple above is already at Bevy's arity limit.
         .add_systems(Update, (watch_tick, watch_card))
         .add_systems(
             Update,
@@ -1253,8 +1158,7 @@ fn main() {
                 wardrobe::input
                     .before(watch_tick)
                     .before(orbit_controls)
-                    .before(character_controls)
-                    .before(light_controls),
+                    .before(character_controls),
                 wardrobe::show.after(watch_tick).after(control_service),
             ),
         )
@@ -1340,30 +1244,6 @@ fn apply_character_pose(
     for (mut transform, home) in &mut models {
         transform.rotation = rotation;
         transform.translation = home.0 + pose.offset;
-    }
-}
-
-/// `L` flips lit/flat in the interactive viewer; the capture path keeps its
-/// seeded state.
-fn toggle_flat(
-    config: Res<ViewerConfig>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut flat: ResMut<FlatMode>,
-) {
-    if config.interactive && keys.just_pressed(KeyCode::KeyL) {
-        flat.0 = !flat.0;
-    }
-}
-
-/// `3` adds the fill/rim pair to the single key light; the default rig stays
-/// one source so the runtime shading and shadow are not filled away.
-fn toggle_rig(
-    config: Res<ViewerConfig>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut rig: ResMut<RigMode>,
-) {
-    if config.interactive && keys.just_pressed(KeyCode::F3) {
-        rig.three_point = !rig.three_point;
     }
 }
 
@@ -1637,68 +1517,6 @@ fn draw_skeleton(
     }
 }
 
-/// One visibility rule for the review scene: flat hides everything, the
-/// default rig shows only the key, and `3` shows the fill/rim pair as well.
-/// The ground is interactive-only and hides in flat so the silhouette stays
-/// against the black backdrop.
-#[allow(clippy::type_complexity, clippy::if_same_then_else)]
-fn apply_review_visibility(
-    flat: Res<FlatMode>,
-    rig: Res<RigMode>,
-    mut lights: Query<
-        (
-            &mut Visibility,
-            Option<&KeyLight>,
-            Option<&FillLight>,
-            Option<&ReviewGround>,
-        ),
-        Or<(With<ReviewLight>, With<ReviewGround>)>,
-    >,
-) {
-    for (mut visibility, key, fill, ground) in &mut lights {
-        let wanted = if flat.0 {
-            Visibility::Hidden
-        } else if ground.is_some() {
-            Visibility::Inherited
-        } else if key.is_some() {
-            Visibility::Inherited
-        } else if fill.is_some() && !rig.three_point {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
-        if *visibility != wanted {
-            *visibility = wanted;
-        }
-    }
-}
-
-/// Flat review renders unlit materials: silhouette, seams and layer colours,
-/// with nothing that reads as a defect. Runs every frame because glTF
-/// materials stream in after startup.
-fn apply_flat_mode(
-    flat: Res<FlatMode>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut flipped: ResMut<FlatFlipped>,
-) {
-    if flat.0 {
-        // Remember which materials we flattened so `L` can restore the lit
-        // look; leaving them unlit made the second press look like a no-op.
-        for (id, material) in materials.iter_mut() {
-            if !material.unlit {
-                material.unlit = true;
-                flipped.0.push(id);
-            }
-        }
-    } else {
-        for id in flipped.0.drain(..) {
-            if let Some(mut material) = materials.get_mut(id) {
-                material.unlit = false;
-            }
-        }
-    }
-}
-
 #[derive(Resource)]
 struct Target(Handle<Image>);
 
@@ -1755,7 +1573,6 @@ fn setup(
     units: Res<Units>,
     config: Res<ViewerConfig>,
     profile: Res<AssetProfile>,
-    sun: Res<SunOrbit>,
     bank: Option<Res<bank::Bank>>,
     mut watch: Option<ResMut<WatchState>>,
     render_adapter: Option<Res<RenderAdapter>>,
@@ -1838,32 +1655,6 @@ fn setup(
     // the mouse, the headless capture leaves it at the fixed review view, and
     // the control socket can move either one through the same resource.
     commands.insert_resource(OrbitCamera::looking_at(camera_eye, camera_target));
-    let (color, illuminance) = sun.lighting();
-    commands.spawn((
-        DirectionalLight {
-            color,
-            illuminance,
-            shadow_maps_enabled: std::env::var("SCULPTO_VIEWER_NO_SHADOWS").is_err(),
-            ..default()
-        },
-        sun.transform(),
-        ReviewLight,
-        KeyLight,
-    ));
-    for (illuminance, position) in [
-        (3_500.0, Vec3::new(-3.0, 2.0, -2.5)),
-        (6_000.0, Vec3::new(0.0, 3.0, -4.0)),
-    ] {
-        commands.spawn((
-            DirectionalLight {
-                illuminance,
-                ..default()
-            },
-            Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y),
-            ReviewLight,
-            FillLight,
-        ));
-    }
     if config.interactive || std::env::var("SCULPTO_VIEWER_GROUND").is_ok() {
         // A matte ground receives the key's shadow. It is off in the archived
         // headless captures unless `SCULPTO_VIEWER_GROUND` asks for the shadow
@@ -1965,7 +1756,7 @@ fn setup(
                     },
                     "Space pause · Left/Right one frame · Ctrl+, slower · Ctrl+. faster",
                     "LMB on the timeline seeks · R reset camera · L lit/flat · N face normals",
-                    "T triangle contours and hover · F3 rig · B bones · H help",
+                    "T triangle contours and hover · F3 daylight/key · B bones · H help",
                     "Hover node = name",
                 ];
                 if bank.as_deref().is_some_and(bank::Bank::has_wardrobe) {
@@ -2409,37 +2200,6 @@ fn orbit_controls(
         return;
     };
     orbit.place(&mut transform);
-}
-
-/// Shift+LMB aims the sun and grades its light by elevation.
-fn light_controls(
-    config: Res<ViewerConfig>,
-    wardrobe: Res<wardrobe::ButtonGesture>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut motion: MessageReader<MouseMotion>,
-    mut sun: ResMut<SunOrbit>,
-    mut lights: Query<(&mut Transform, &mut DirectionalLight), With<KeyLight>>,
-) {
-    if !config.interactive {
-        return;
-    }
-    let delta: Vec2 = motion.read().map(|event| event.delta).sum();
-    if delta == Vec2::ZERO
-        || !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-        || !buttons.pressed(MouseButton::Left)
-        || wardrobe.held
-    {
-        return;
-    }
-    let Ok((mut transform, mut light)) = lights.single_mut() else {
-        return;
-    };
-    sun.azimuth -= delta.x * 0.005;
-    sun.elevation =
-        (sun.elevation - delta.y * 0.005).clamp(SunOrbit::MIN_ELEVATION, SunOrbit::MAX_ELEVATION);
-    *transform = sun.transform();
-    (light.color, light.illuminance) = sun.lighting();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3651,19 +3411,18 @@ mod tests {
 
     use super::*;
 
-    fn viewer_config(interactive: bool, flat: bool) -> ViewerConfig {
+    pub(super) fn viewer_config(interactive: bool) -> ViewerConfig {
         ViewerConfig {
             report_mode: false,
             debug_scene: false,
             interactive,
-            flat,
             asset_file: String::new(),
             status: "InProgress".to_string(),
             control: None,
         }
     }
 
-    fn press(app: &mut App, key: KeyCode) {
+    pub(super) fn press(app: &mut App, key: KeyCode) {
         let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         input.clear();
         input.release_all();
@@ -3671,165 +3430,9 @@ mod tests {
     }
 
     #[test]
-    fn l_toggles_flat_and_back() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .insert_resource(FlatMode(false))
-            .add_systems(Update, toggle_flat);
-
-        press(&mut app, KeyCode::KeyL);
-        app.update();
-        assert!(app.world().resource::<FlatMode>().0, "first L enters flat");
-
-        press(&mut app, KeyCode::KeyL);
-        app.update();
-        assert!(
-            !app.world().resource::<FlatMode>().0,
-            "second L returns to lit"
-        );
-    }
-
-    #[test]
-    fn l_is_ignored_when_not_interactive() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(false, false))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .insert_resource(FlatMode(false))
-            .add_systems(Update, toggle_flat);
-
-        press(&mut app, KeyCode::KeyL);
-        app.update();
-        assert!(!app.world().resource::<FlatMode>().0);
-    }
-
-    #[test]
-    fn flat_restores_every_material_it_flattened() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
-            .insert_resource(FlatMode(false))
-            .insert_resource(Assets::<StandardMaterial>::default())
-            .init_resource::<FlatFlipped>()
-            .add_systems(Update, apply_flat_mode);
-        let id = app
-            .world_mut()
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial::default())
-            .id();
-
-        app.world_mut().resource_mut::<FlatMode>().0 = true;
-        app.update();
-        app.update();
-        assert!(
-            app.world()
-                .resource::<Assets<StandardMaterial>>()
-                .get(id)
-                .expect("material")
-                .unlit,
-            "flat renders unlit"
-        );
-        assert_eq!(
-            app.world().resource::<FlatFlipped>().0.len(),
-            1,
-            "a material is remembered once, not once per frame"
-        );
-
-        app.world_mut().resource_mut::<FlatMode>().0 = false;
-        app.update();
-        assert!(
-            !app.world()
-                .resource::<Assets<StandardMaterial>>()
-                .get(id)
-                .expect("material")
-                .unlit,
-            "lit restores what flat flattened"
-        );
-        assert!(app.world().resource::<FlatFlipped>().0.is_empty());
-    }
-
-    #[test]
-    fn default_rig_shows_the_key_only() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
-            .insert_resource(FlatMode(false))
-            .insert_resource(RigMode { three_point: false })
-            .add_systems(Update, apply_review_visibility);
-        let key = app
-            .world_mut()
-            .spawn((Visibility::Inherited, ReviewLight, KeyLight))
-            .id();
-        let fill = app
-            .world_mut()
-            .spawn((Visibility::Inherited, ReviewLight, FillLight))
-            .id();
-
-        app.update();
-        assert_eq!(
-            *app.world().get::<Visibility>(key).expect("key"),
-            Visibility::Inherited
-        );
-        assert_eq!(
-            *app.world().get::<Visibility>(fill).expect("fill"),
-            Visibility::Hidden,
-            "one source by default: the fill would flatten the shadow"
-        );
-    }
-
-    #[test]
-    fn three_point_shows_fill_and_flat_hides_everything() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
-            .insert_resource(FlatMode(false))
-            .insert_resource(RigMode { three_point: true })
-            .add_systems(Update, apply_review_visibility);
-        let fill = app
-            .world_mut()
-            .spawn((Visibility::Inherited, ReviewLight, FillLight))
-            .id();
-        let ground = app
-            .world_mut()
-            .spawn((Visibility::Inherited, ReviewGround))
-            .id();
-
-        app.update();
-        assert_eq!(
-            *app.world().get::<Visibility>(fill).expect("fill"),
-            Visibility::Inherited
-        );
-
-        app.world_mut().resource_mut::<FlatMode>().0 = true;
-        app.update();
-        assert_eq!(
-            *app.world().get::<Visibility>(fill).expect("fill"),
-            Visibility::Hidden
-        );
-        assert_eq!(
-            *app.world().get::<Visibility>(ground).expect("ground"),
-            Visibility::Hidden,
-            "flat keeps the black backdrop for the silhouette"
-        );
-    }
-
-    #[test]
-    fn f3_toggles_the_rig_without_consuming_slot_three() {
-        let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
-            .init_resource::<ButtonInput<KeyCode>>()
-            .insert_resource(RigMode { three_point: false })
-            .add_systems(Update, toggle_rig);
-
-        press(&mut app, KeyCode::Digit3);
-        app.update();
-        assert!(!app.world().resource::<RigMode>().three_point);
-        press(&mut app, KeyCode::F3);
-        app.update();
-        assert!(app.world().resource::<RigMode>().three_point);
-    }
-
-    #[test]
     fn h_hides_and_shows_the_help_card() {
         let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
+        app.insert_resource(viewer_config(true))
             .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Update, toggle_help);
         let card = app
@@ -3850,52 +3453,6 @@ mod tests {
             *app.world().get::<Visibility>(card).expect("card"),
             Visibility::Inherited
         );
-    }
-
-    #[test]
-    fn sunlight_is_white_high_up_and_warmer_and_dimmer_near_the_horizon() {
-        let (high, high_lux) = SunOrbit::new(55.0).lighting();
-        let (middle, middle_lux) = SunOrbit::new(25.0).lighting();
-        let (low, low_lux) = SunOrbit::new(6.0).lighting();
-        let [high, middle, low] = [high, middle, low].map(|color| color.to_linear());
-
-        assert_eq!([high.red, high.green, high.blue], [1.0; 3]);
-        assert!(low.blue < low.green && low.green < low.red);
-        assert!(low.blue < middle.blue && middle.blue < high.blue);
-        assert!(low_lux < middle_lux && middle_lux < high_lux);
-        assert_eq!(SunOrbit::new(-10.0).elevation, SunOrbit::MIN_ELEVATION);
-        assert_eq!(SunOrbit::new(90.0).elevation, SunOrbit::MAX_ELEVATION);
-    }
-
-    #[test]
-    fn shift_drag_updates_sun_direction_and_lighting_in_the_same_frame() {
-        let mut app = App::new();
-        let high = SunOrbit::new(55.0);
-        app.insert_resource(viewer_config(true, false))
-            .insert_resource(high)
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .add_message::<MouseMotion>()
-            .init_resource::<wardrobe::ButtonGesture>()
-            .add_systems(Update, light_controls);
-        let sun = app
-            .world_mut()
-            .spawn((KeyLight, DirectionalLight::default(), high.transform()))
-            .id();
-        press(&mut app, KeyCode::ShiftLeft);
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        app.world_mut().write_message(MouseMotion {
-            delta: Vec2::new(0.0, (55.0_f32 - 6.0).to_radians() / 0.005),
-        });
-        app.update();
-
-        let light = app.world().get::<DirectionalLight>(sun).unwrap();
-        let direction = app.world().get::<Transform>(sun).unwrap().rotation * Vec3::NEG_Z;
-        assert!((direction.y + 6.0_f32.to_radians().sin()).abs() < 1e-5);
-        assert!(light.color.to_linear().blue < 0.25);
-        assert!(light.illuminance < 4_000.0);
     }
 
     #[test]
@@ -3932,7 +3489,7 @@ mod tests {
     fn orbit_test_app(interactive: bool) -> (App, Entity) {
         let mut app = App::new();
         let eye = Vec3::new(0.0, 1.0, 3.0);
-        app.insert_resource(viewer_config(interactive, false))
+        app.insert_resource(viewer_config(interactive))
             .insert_resource(OrbitCamera::looking_at(eye, Vec3::Y))
             .init_resource::<Time>()
             .init_resource::<ButtonInput<KeyCode>>()
@@ -4379,7 +3936,7 @@ mod tests {
     #[test]
     fn camera_waits_for_actor_bounds_instead_of_fitting_the_overlay() {
         let mut app = App::new();
-        app.insert_resource(viewer_config(true, false))
+        app.insert_resource(viewer_config(true))
             .insert_resource(OrbitCamera::looking_at(Vec3::new(0.0, 1.0, 3.0), Vec3::Y))
             .add_systems(Update, fit_camera_to_scene);
         app.world_mut().spawn((

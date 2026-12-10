@@ -421,7 +421,6 @@ mod tests {
                 report_mode: false,
                 debug_scene: false,
                 interactive: true,
-                flat: false,
                 asset_file: String::new(),
                 status: String::new(),
                 control: None,
