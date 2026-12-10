@@ -5,13 +5,13 @@ use bevy::prelude::*;
 
 use crate::{wardrobe, ViewerConfig};
 
-const DAYLIGHT_AMBIENT: f32 = 550.0;
+const DAYLIGHT_AMBIENT: f32 = 280.0;
 const SINGLE_KEY_AMBIENT: f32 = 125.0;
-// The fixed exposure and lack of tone mapping leave less room for the sun with sky fill.
-const DAYLIGHT_SUN_SCALE: f32 = 0.22;
+// Keep the aimable sun dominant over skylight/bounce so Shift+LMB sweeps clear light and shadow.
+const DAYLIGHT_SUN_SCALE: f32 = 0.85;
 const SKY_ELEVATION: f32 = 24.0_f32.to_radians();
-const SKY_ILLUMINANCE: f32 = 360.0;
-const BOUNCE_ILLUMINANCE: f32 = 400.0;
+const SKY_ILLUMINANCE: f32 = 220.0;
+const BOUNCE_ILLUMINANCE: f32 = 240.0;
 
 #[derive(Component)]
 struct KeyLight;
@@ -322,12 +322,14 @@ mod tests {
             assert_visibility::<ReviewGround>(&mut app, Visibility::Inherited, 1);
             assert_eq!(
                 app.world().resource::<GlobalAmbientLight>().brightness,
-                550.0
+                DAYLIGHT_AMBIENT
             );
 
             let world = app.world_mut();
             let mut key = world.query_filtered::<&DirectionalLight, With<KeyLight>>();
-            assert!(key.single(world).expect("sun").shadow_maps_enabled);
+            let sun = key.single(world).expect("sun");
+            assert!(sun.shadow_maps_enabled);
+            assert!(sun.illuminance > 5_000.0);
             let mut fills = world.query_filtered::<&DirectionalLight, With<DaylightFill>>();
             assert!(fills.iter(world).all(|light| !light.shadow_maps_enabled));
         }
@@ -373,7 +375,7 @@ mod tests {
         assert_visibility::<DaylightFill>(&mut app, Visibility::Inherited, 5);
         assert_eq!(
             app.world().resource::<GlobalAmbientLight>().brightness,
-            550.0
+            DAYLIGHT_AMBIENT
         );
     }
 
@@ -395,7 +397,7 @@ mod tests {
         assert_visibility::<ReviewGround>(&mut app, Visibility::Inherited, 1);
         assert_eq!(
             app.world().resource::<GlobalAmbientLight>().brightness,
-            550.0
+            DAYLIGHT_AMBIENT
         );
     }
 

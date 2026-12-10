@@ -350,7 +350,7 @@ and shows unlit materials against the dark backdrop. Set
 
 Set `SCULPTO_VIEWER_SUN_ELEVATION_DEG` within 2–83 for a repeatable
 starting angle. `SCULPTO_VIEWER_AMBIENT` overrides the ambient brightness
-in either lit rig, including zero. The defaults are 550 in Daylight and
+in either lit rig, including zero. The defaults are 280 in Daylight and
 125 in Single-key. `SCULPTO_VIEWER_NO_SHADOWS=1` disables the sun's shadow
 map. For headless captures,
 `SCULPTO_VIEWER_GROUND=1` adds the matte ground and
