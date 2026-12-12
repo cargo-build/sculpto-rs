@@ -360,10 +360,18 @@ loads `Animation0` and `Animation1`; the cloth clip keeps running).
 `--interactive --bank <manifest.json>` accepts a version-1 manifest with a nonempty
 `slots` array. Each entry names a GLB asset, a display name and either a clip name or
 `null` for rest; an optional `undressed` path pairs the slot with the same figure
-without its garments ([wardrobe toggle](#wardrobe-toggle-paired-bank-slots)). Plain digits select slots 0–9 immediately. Hold Ctrl while typing a
-slot number. The viewer shows the digits and selects the slot 1.35 seconds after the
-last digit, including after Ctrl is released. Numbers beyond the bank select the last
-slot. An optional top-level `inspection` entry has the same fields and a null clip.
+without its garments ([wardrobe toggle](#wardrobe-toggle-paired-bank-slots)).
+Type a slot number on the number row or keypad. A digit that can start a longer
+slot number waits 300 ms for the next press and shows matching choices. Other
+numbers select immediately. In a bank with slots 0–14, pressing 1 then 2 quickly
+loads slot 12 in one step. A quick 15 leaves the current selection unchanged.
+Plain 0 always selects the first slot immediately.
+
+For slower input, hold Ctrl while typing the number. The viewer shows the digits
+and selects the slot 1.35 seconds after the last digit, including after Ctrl is
+released. Only this Ctrl mode clamps an out-of-range number to the last slot.
+Focus loss cancels incomplete entry.
+An optional top-level `inspection` entry has the same fields and a null clip.
 Ctrl+0 opens this asset and reports `bank.current = "inspection"`. Plain 0 opens slot 0.
 The socket's numeric slot command requires a valid index.
 Slots with identical GLB bytes restart their pose using the resident meshes and textures.

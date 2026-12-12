@@ -1748,9 +1748,9 @@ fn setup(
                     "Ctrl+LMB turn figure · Ctrl+RMB move sideways",
                     "Shift+LMB aim sun · lower is warmer",
                     if bank.as_ref().is_some_and(|bank| bank.inspection.is_some()) {
-                        "0 A-pose · 1 T-pose · Ctrl+0 disassembled · Ctrl+number 1.35s"
+                        "0 A-pose · 1 T-pose · rapid digits · Ctrl+0 disassembled"
                     } else if bank.is_some() {
-                        "0–9 select bank slot · Ctrl+number 1.35s"
+                        "Rapid digits select slot · Ctrl+number 1.35s"
                     } else {
                         "0–9 select clip · Ctrl+number 1.35s"
                     },
@@ -1839,8 +1839,8 @@ fn setup(
 /// Picks the joint whose world position lies closest to the cursor ray within a
 /// small radius, so the operator can identify nodes while placing them.
 fn hover_joint_name(
-    config: Res<ViewerConfig>,
     number: Res<number_entry::NumberEntry>,
+    bank: Option<Res<bank::Bank>>,
     skel: Res<SkelMode>,
     info: Res<SkelJointsInfo>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
@@ -1850,12 +1850,12 @@ fn hover_joint_name(
     let Ok((mut text, mut vis)) = labels.single_mut() else {
         return;
     };
-    if !number.digits().is_empty() {
-        text.0 = format!("Ctrl · {}", number.digits());
+    if let Some(hint) = number.hint(bank.as_deref()) {
+        text.0 = hint;
         *vis = Visibility::Inherited;
         return;
     }
-    if !config.interactive || !skel.on() || info.0.is_empty() {
+    if !skel.on() || info.0.is_empty() {
         *vis = Visibility::Hidden;
         return;
     }
